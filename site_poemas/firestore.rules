@@ -5,7 +5,7 @@ service cloud.firestore {
     // Verifica se o usuário autenticado é exatamente o administrador configurado
     function isAdmin() {
       return request.auth != null
-        && request.auth.token.email == "admin@exemplo.com";
+        && request.auth.token.email == "jonathas.bbbb@gmail.com";
     }
 
     // Valida se o leitor possui um perfil criado e se o deviceToken está autorizado
