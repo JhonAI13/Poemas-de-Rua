@@ -1,5 +1,5 @@
 // Aplicação Pública - Poemas Urbanos via QR Code
-import { db, SITE_CONFIG } from './firebase_config.js';
+import { db, SITE_CONFIG } from './site_poemas/firebase_config.js';
 import {
   doc,
   getDoc,

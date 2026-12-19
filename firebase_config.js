@@ -16,7 +16,7 @@ export const FIREBASE_CONFIG = {
 
 export const SITE_CONFIG = {
   "projectName": "Poemas de Rua",
-  "baseUrl": "https://github.com/JhonAI13/Poemas-de-Rua/",
+  "baseUrl": "https://jhonai13.github.io/Poemas-de-Rua/",
   "adminEmail": "jonathas.bbbb@gmail.com",
   "isConfigured": true
 };

@@ -1,5 +1,5 @@
 // Painel Administrativo Oculto (100% Online via Firebase Auth + Firestore)
-import { db, auth, SITE_CONFIG } from './firebase_config.js';
+import { db, auth, SITE_CONFIG } from './site_poemas/firebase_config.js';
 import {
   signInWithEmailAndPassword,
   signOut,
