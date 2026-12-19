@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#F7F1E3" id="meta-theme-color" />
+  <title>Poemas na Rua</title>
+
+  <!-- Aplica o tema antes da pintura inicial para evitar flash claro à noite -->
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('poemas_theme');
+        var hour = new Date().getHours();
+        var autoTheme = (hour >= 18 || hour < 6) ? 'dark' : 'light';
+        var theme = (saved === 'light' || saved === 'dark') ? saved : autoTheme;
+        document.documentElement.setAttribute('data-theme', theme);
+        var meta = document.getElementById('meta-theme-color');
+        if (meta) meta.setAttribute('content', theme === 'dark' ? '#161412' : '#F7F1E3');
+      } catch (e) {}
+    })();
+  </script>
+
+  <!-- Fontes Literárias via Google Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Caveat:wght@500;700&family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,400;1,600&family=Courier+Prime:ital,wght@0,400;0,700;1,400&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+
+  <link rel="stylesheet" href="./styles.css" />
+
+  <!-- Bibliotecas externas via CDN confiável (sem Node/bundlers) -->
+  <script defer src="https://cdn.jsdelivr.net/npm/qrcode-generator@2.0.4/dist/qrcode.min.js"></script>
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+</head>
+<body>
+  <div class="paper-grain" aria-hidden="true"></div>
+
+  <header id="app-header" class="app-header">
+    <div class="header-inner">
+      <a href="./" id="header-brand" class="brand-link" title="Início">
+        <span class="brand-emblem" aria-hidden="true">✦</span>
+        <span id="brand-title" class="brand-title">Poemas na Rua</span>
+      </a>
+
+      <div class="header-actions">
+        <button
+          type="button"
+          id="btn-open-collection"
+          class="btn-ghost btn-pill"
+          title="Abrir poemas que você já encontrou"
+        >
+          <span class="icon-book" aria-hidden="true">📖</span>
+          <span class="hide-xs">Minha Coleção</span>
+          <span id="collection-count" class="badge-count">0</span>
+        </button>
+
+        <button
+          type="button"
+          id="btn-user-badge"
+          class="btn-ghost btn-pill"
+          title="Seu nome de leitor"
+        >
+          <span aria-hidden="true">✎</span>
+          <span id="user-badge-label">Entrar</span>
+        </button>
+
+        <button
+          type="button"
+          id="btn-theme-toggle"
+          class="btn-icon-only"
+          aria-label="Alternar modo claro/escuro"
+          title="Alternar tema claro/escuro"
+        >
+          <span id="theme-icon">🌙</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div id="setup-warning" class="setup-warning hidden" role="alert">
+    <strong>Configuração do Firebase pendente:</strong> Preencha o arquivo <code>.env</code> com as chaves do seu projeto Firebase e rode <code>python setup_projeto.py</code> novamente.
+  </div>
+
+  <main id="app-main" class="app-main">
+    <!-- Estado de Carregamento -->
+    <section id="view-loading" class="view-section state-box">
+      <div class="ink-loader" aria-hidden="true"></div>
+      <p class="state-text">Abrindo páginas ao vento...</p>
+    </section>
+
+    <!-- Tela inicial discreta (sem catálogo público!) -->
+    <section id="view-home" class="view-section hidden">
+      <div class="home-card">
+        <div id="home-art-preview" class="home-art" aria-hidden="true"></div>
+        <p class="eyebrow">Poesia Urbana</p>
+        <h1 class="home-title">Versos escondidos pela cidade</h1>
+        <p class="home-desc">
+          Cada QR Code colado numa esquina guarda um único poema. Não existe lista pública ou atalho — você só lê os versos que encontrar pelo caminho.
+        </p>
+
+        <div class="home-cta-group">
+          <button type="button" id="home-open-collection" class="btn-primary">
+            Abrir Minha Coleção (<span id="home-collection-count">0</span>)
+          </button>
+          <button type="button" id="home-restore-user" class="btn-secondary">
+            Recuperar coleção com Nome + PIN
+          </button>
+        </div>
+
+        <p class="home-hint">
+          Aponte a câmera do seu celular para um adesivo QR encontrado na rua para desbloquear um novo poema.
+        </p>
+      </div>
+    </section>
+
+    <!-- Código não encontrado -->
+    <section id="view-not-found" class="view-section state-box hidden">
+      <div class="state-symbol" aria-hidden="true">❦</div>
+      <h1 class="state-title">Poema não encontrado</h1>
+      <p class="state-text">
+        Este código não existe ou foi retirado das ruas. Procure outro QR Code pela cidade.
+      </p>
+      <button type="button" id="not-found-collection-btn" class="btn-secondary">
+        Ver Minha Coleção
+      </button>
+    </section>
+
+    <!-- Visualização do Poema Escaneado -->
+    <article id="view-poem" class="view-section hidden">
+      <div id="poem-card" class="poem-card font-serif">
+        <div id="poem-art-container" class="poem-art-container" aria-hidden="true"></div>
+
+        <header class="poem-card-header">
+          <h1 id="poem-title" class="poem-title hidden"></h1>
+        </header>
+
+        <div id="poem-body" class="poem-body"></div>
+
+        <footer class="poem-card-footer">
+          <p id="poem-author-line" class="poem-author-line">
+            <span id="poem-author" class="poem-author"></span>
+            <span id="poem-year" class="poem-year hidden"></span>
+          </p>
+          <p id="poem-notes" class="poem-notes hidden"></p>
+        </footer>
+      </div>
+
+      <div class="poem-actions-bar">
+        <button type="button" id="btn-save-story" class="btn-primary">
+          <span aria-hidden="true">⬇</span> Salvar Card (Stories)
+        </button>
+        <button type="button" id="btn-view-collection" class="btn-secondary">
+          <span>📖</span> Minha Coleção
+        </button>
+      </div>
+
+      <!-- Avaliações (Estrelas) -->
+      <section id="ratings-section" class="interaction-card">
+        <div class="interaction-header">
+          <h2 class="section-subtitle">O que você sentiu ao ler?</h2>
+          <span id="rating-summary" class="rating-summary">Carregando...</span>
+        </div>
+
+        <div id="rating-stars" class="rating-stars" role="radiogroup" aria-label="Avaliação de 1 a 5 estrelas">
+          <button type="button" class="star-btn" data-star="1" aria-label="1 estrela">★</button>
+          <button type="button" class="star-btn" data-star="2" aria-label="2 estrelas">★</button>
+          <button type="button" class="star-btn" data-star="3" aria-label="3 estrelas">★</button>
+          <button type="button" class="star-btn" data-star="4" aria-label="4 estrelas">★</button>
+          <button type="button" class="star-btn" data-star="5" aria-label="5 estrelas">★</button>
+        </div>
+        <p id="user-rating-note" class="muted-small"></p>
+      </section>
+
+      <!-- Comentários -->
+      <section id="comments-section" class="interaction-card">
+        <div class="interaction-header">
+          <h2 class="section-subtitle">Ecos de quem passou por aqui</h2>
+          <span id="comments-count-label" class="muted-small">0 comentários</span>
+        </div>
+
+        <div id="reader-identity-bar" class="reader-identity-bar">
+          <span id="reader-identity-text" class="muted-small"></span>
+          <button type="button" id="btn-manage-reader" class="btn-link-inline"></button>
+        </div>
+
+        <form id="comment-form" class="comment-form">
+          <textarea
+            id="comment-input"
+            class="comment-textarea"
+            rows="3"
+            maxlength="600"
+            placeholder="Deixe uma impressão, verso ou memória sobre este poema..."
+            required
+          ></textarea>
+          <div class="comment-form-footer">
+            <span id="comment-char-count" class="muted-small">0 / 600</span>
+            <button type="submit" id="btn-submit-comment" class="btn-primary btn-sm">
+              Publicar comentário
+            </button>
+          </div>
+        </form>
+
+        <div id="comments-list" class="comments-list"></div>
+      </section>
+    </article>
+
+    <!-- Painel Administrativo Oculto (preenchido dinamicamente por admin.js) -->
+    <section id="view-admin" class="view-section hidden"></section>
+  </main>
+
+  <!-- Modal: Minha Coleção -->
+  <div id="modal-collection" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-collection-title">
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <h2 id="modal-collection-title" class="modal-title">Minha Coleção</h2>
+        <button type="button" class="btn-close-modal" data-close-modal="modal-collection" aria-label="Fechar">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="collection-sync-bar" class="collection-sync-bar">
+          <p id="collection-sync-status" class="muted-small"></p>
+          <button type="button" id="btn-collection-sync-user" class="btn-secondary btn-sm">
+            Sincronizar / Recuperar
+          </button>
+        </div>
+        <div id="collection-list" class="collection-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Nome Único de Leitor + PIN -->
+  <div id="modal-user" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-user-title">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="modal-user-title" class="modal-title">Seu Nome de Leitor</h2>
+        <button type="button" class="btn-close-modal" data-close-modal="modal-user" aria-label="Fechar">✕</button>
+      </div>
+      <div class="modal-body">
+        <!-- Passo 1: Escolher nome -->
+        <div id="user-step-choose">
+          <p class="modal-desc">
+            Sem senha nem cadastro longo. Escolha um nome único para comentar, dar estrelas e guardar sua coleção neste aparelho.
+          </p>
+          <form id="form-register-username" class="stack-form">
+            <label for="username-input" class="field-label">Nome de usuário</label>
+            <input
+              type="text"
+              id="username-input"
+              class="text-input"
+              minlength="2"
+              maxlength="30"
+              placeholder="Ex.: Clara dos Versos"
+              required
+            />
+            <p id="user-modal-msg" class="form-msg hidden"></p>
+            <div class="modal-actions">
+              <button type="submit" id="btn-register-username" class="btn-primary">Continuar</button>
+            </div>
+          </form>
+        </div>
+
+        <!-- Passo 2: Nome já existe -> pedir PIN de 4 dígitos -->
+        <div id="user-step-pin-verify" class="hidden">
+          <p class="modal-desc">
+            O nome <strong id="pin-verify-username"></strong> já existe. Se ele for seu, digite o PIN de 4 dígitos para vincular este aparelho:
+          </p>
+          <form id="form-verify-pin" class="stack-form">
+            <label for="pin-verify-input" class="field-label">PIN de 4 dígitos</label>
+            <input
+              type="text"
+              id="pin-verify-input"
+              class="text-input input-pin"
+              inputmode="numeric"
+              pattern="[0-9]{4}"
+              maxlength="4"
+              placeholder="0000"
+              required
+            />
+            <p id="pin-verify-msg" class="form-msg hidden"></p>
+            <div class="modal-actions">
+              <button type="button" id="btn-back-username" class="btn-secondary">Escolher outro nome</button>
+              <button type="submit" id="btn-verify-pin" class="btn-primary">Confirmar PIN</button>
+            </div>
+          </form>
+        </div>
+
+        <!-- Passo 3: Perfil ativo / exibir PIN para anotar -->
+        <div id="user-step-created" class="hidden">
+          <div class="pin-box">
+            <p class="pin-box-title">Perfil ativo: <strong id="active-profile-name"></strong></p>
+            <p class="modal-desc">
+              Este aparelho está vinculado automaticamente ao seu nome. Caso queira usar a mesma conta e coleção em outro celular, anote seu PIN de 4 dígitos:
+            </p>
+            <div id="created-pin-display" class="pin-digits">----</div>
+          </div>
+          <div class="modal-actions modal-actions-split">
+            <button type="button" id="btn-logout-reader" class="btn-ghost danger-text">Trocar de nome neste aparelho</button>
+            <button type="button" id="btn-close-user-created" class="btn-primary">Pronto</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Denúncia (!) -->
+  <div id="modal-report" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-report-title">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="modal-report-title" class="modal-title">Denunciar comentário</h2>
+        <button type="button" class="btn-close-modal" data-close-modal="modal-report" aria-label="Fechar">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">Ajude a manter os muros poéticos respeitosos. Por que deseja denunciar este comentário?</p>
+        <div class="report-chips" id="report-preset-chips">
+          <button type="button" class="chip-btn" data-reason="Spam ou link indesejado">Spam / link</button>
+          <button type="button" class="chip-btn" data-reason="Ofensa, assédio ou discurso de ódio">Ofensa / ódio</button>
+          <button type="button" class="chip-btn" data-reason="Conteúdo impróprio ou fora de contexto">Impróprio</button>
+        </div>
+        <form id="form-submit-report" class="stack-form">
+          <label for="report-reason-input" class="field-label">Motivo</label>
+          <textarea
+            id="report-reason-input"
+            class="comment-textarea"
+            rows="3"
+            maxlength="300"
+            placeholder="Descreva rapidamente o motivo..."
+            required
+          ></textarea>
+          <div class="modal-actions">
+            <button type="button" class="btn-secondary" data-close-modal="modal-report">Cancelar</button>
+            <button type="submit" id="btn-submit-report" class="btn-primary">Enviar denúncia</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Preview e Download do Card 9:16 para Stories -->
+  <div id="modal-story-preview" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-story-title">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="modal-story-title" class="modal-title">Card para Stories (9:16)</h2>
+        <button type="button" class="btn-close-modal" data-close-modal="modal-story-preview" aria-label="Fechar">✕</button>
+      </div>
+      <div class="modal-body story-modal-body">
+        <div id="story-preview-wrapper" class="story-preview-wrapper">
+          <img id="story-preview-img" alt="Prévia do card para Stories" />
+        </div>
+        <div class="modal-actions modal-actions-center">
+          <button type="button" id="btn-download-story" class="btn-primary">Baixar imagem PNG</button>
+          <button type="button" id="btn-share-story" class="btn-secondary hidden">Compartilhar</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Palco invisível usado para renderizar o Card 9:16 em alta resolução -->
+  <div id="story-capture-stage" class="story-capture-stage" aria-hidden="true"></div>
+
+  <!-- Notificações Toast -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

@@ -1,0 +1,142 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Verifica se o usuário autenticado é exatamente o administrador configurado
+    function isAdmin() {
+      return request.auth != null
+        && request.auth.token.email == "admin@exemplo.com";
+    }
+
+    // Valida se o leitor possui um perfil criado e se o deviceToken está autorizado
+    function isValidReaderToken(usernameKey, token) {
+      return token is string
+        && token.size() >= 8
+        && exists(/databases/$(database)/documents/readers/$(usernameKey))
+        && get(/databases/$(database)/documents/readers/$(usernameKey)).data.authorizedTokens.hasAny([token]);
+    }
+
+    // =========================================================================
+    // POEMAS:
+    // - get público (somente quem já tem o código curto aleatório do QR Code)
+    // - list bloqueado para visitantes (impede listar/raspar todos os poemas)
+    // - criação, edição de conteúdo e exclusão exclusivos do admin
+    // - visitantes podem apenas incrementar 'views' de +1 em +1
+    // =========================================================================
+    match /poems/{poemId} {
+      allow get: if true;
+      allow list: if isAdmin();
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin() || (
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['views'])
+        && request.resource.data.views is int
+        && request.resource.data.views == resource.data.get('views', 0) + 1
+      );
+
+      // Notas de 1 a 5 estrelas (1 documento por usuário: docId == usernameKey)
+      match /ratings/{ratingUserId} {
+        allow read: if true;
+        allow create, update: if request.resource.data.keys().hasAll([
+            'usernameKey', 'displayName', 'deviceToken', 'stars', 'updatedAt'
+          ])
+          && request.resource.data.usernameKey == ratingUserId
+          && request.resource.data.stars is int
+          && request.resource.data.stars >= 1
+          && request.resource.data.stars <= 5
+          && request.resource.data.displayName is string
+          && request.resource.data.displayName.size() >= 2
+          && request.resource.data.displayName.size() <= 30
+          && isValidReaderToken(ratingUserId, request.resource.data.deviceToken);
+        allow delete: if isAdmin();
+      }
+    }
+
+    // =========================================================================
+    // LEITORES (Sem senha: nome único + deviceToken + hash do PIN de 4 dígitos)
+    // - get público para checar disponibilidade, status shadowban e validar PIN
+    // - list exclusivo do admin
+    // - visitante nunca pode alterar o próprio campo 'shadowbanned'
+    // =========================================================================
+    match /readers/{usernameKey} {
+      allow get: if true;
+      allow list: if isAdmin();
+
+      allow create: if request.resource.data.keys().hasAll([
+          'usernameKey', 'displayName', 'pinHash', 'authorizedTokens',
+          'foundPoems', 'shadowbanned', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.usernameKey == usernameKey
+        && request.resource.data.displayName is string
+        && request.resource.data.displayName.size() >= 2
+        && request.resource.data.displayName.size() <= 30
+        && request.resource.data.pinHash is string
+        && request.resource.data.pinHash.size() == 64
+        && request.resource.data.authorizedTokens is list
+        && request.resource.data.authorizedTokens.size() == 1
+        && request.resource.data.foundPoems is list
+        && request.resource.data.foundPoems.size() <= 500
+        && request.resource.data.shadowbanned == false;
+
+      allow update: if isAdmin() || (
+        request.resource.data.usernameKey == resource.data.usernameKey
+        && request.resource.data.pinHash == resource.data.pinHash
+        && request.resource.data.shadowbanned == resource.data.shadowbanned
+        && request.resource.data.displayName is string
+        && request.resource.data.displayName.size() >= 2
+        && request.resource.data.displayName.size() <= 30
+        && request.resource.data.authorizedTokens is list
+        && request.resource.data.authorizedTokens.size() >= 1
+        && request.resource.data.authorizedTokens.size() <= 15
+        && request.resource.data.foundPoems is list
+        && request.resource.data.foundPoems.size() <= 1000
+        && (
+          resource.data.authorizedTokens.hasAny([request.resource.data.get('lastActiveToken', '')])
+          || request.resource.data.get('pinProofHash', '') == resource.data.pinHash
+        )
+      );
+
+      allow delete: if isAdmin();
+    }
+
+    // =========================================================================
+    // COMENTÁRIOS
+    // - leitura pública (shadowbanned fica oculto na camada da interface para terceiros)
+    // - criação exige perfil de leitor válido e deviceToken autorizado
+    // - edição (liberar/shadowban) e exclusão exclusivos do admin
+    // =========================================================================
+    match /comments/{commentId} {
+      allow read: if true;
+      allow create: if request.resource.data.keys().hasAll([
+          'poemId', 'poemCode', 'usernameKey', 'displayName',
+          'deviceToken', 'text', 'shadowbanned', 'createdAt'
+        ])
+        && request.resource.data.poemId is string
+        && request.resource.data.poemId.size() >= 3
+        && request.resource.data.text is string
+        && request.resource.data.text.size() >= 1
+        && request.resource.data.text.size() <= 600
+        && request.resource.data.shadowbanned is bool
+        && isValidReaderToken(request.resource.data.usernameKey, request.resource.data.deviceToken);
+      allow update, delete: if isAdmin();
+    }
+
+    // =========================================================================
+    // DENÚNCIAS (!)
+    // - qualquer leitor pode enviar uma denúncia
+    // - leitura, resolução e exclusão exclusivos do admin
+    // =========================================================================
+    match /reports/{reportId} {
+      allow read: if isAdmin();
+      allow create: if request.resource.data.keys().hasAll([
+          'commentId', 'poemId', 'reason', 'status', 'createdAt'
+        ])
+        && request.resource.data.commentId is string
+        && request.resource.data.poemId is string
+        && request.resource.data.reason is string
+        && request.resource.data.reason.size() >= 2
+        && request.resource.data.reason.size() <= 300
+        && request.resource.data.status == 'pending';
+      allow update, delete: if isAdmin();
+    }
+  }
+}
