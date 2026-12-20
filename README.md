@@ -1,3 +1,2 @@
 # Poemas-de-Rua
 
-.,
