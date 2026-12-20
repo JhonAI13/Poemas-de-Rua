@@ -46,6 +46,7 @@ const LS_DEVICE_TOKEN = 'poemas_device_token';
 const LS_COLLECTION = 'poemas_colecao';
 const LS_READER = 'poemas_reader';
 const LS_FLOOD_HISTORY = 'poemas_comment_history';
+const LS_IGNORE_VIEWS = 'poemas_ignore_views';
 
 // Estado em memória
 let currentPoem = null;
@@ -379,6 +380,7 @@ async function handleUsernameSubmit(e) {
         authorizedTokens: [deviceToken],
         foundPoems: localCodes,
         shadowbanned: false,
+        ignoreViews: false,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -396,7 +398,6 @@ async function handleUsernameSubmit(e) {
       const tokens = Array.isArray(data.authorizedTokens) ? data.authorizedTokens : [];
 
       if (tokens.includes(deviceToken)) {
-        // Este mesmo aparelho já estava autorizado para este nome!
         const existingLocal = getActiveReader();
         const savedPin = existingLocal && existingLocal.usernameKey === usernameKey ? existingLocal.pin : '';
         setActiveReader({ usernameKey, displayName: data.displayName || displayName, pin: savedPin });
@@ -405,7 +406,6 @@ async function handleUsernameSubmit(e) {
         showToast(`Bem-vindo de volta, ${data.displayName || displayName}!`, 'success');
         await executePendingReaderAction();
       } else {
-        // Nome já existe em outro aparelho -> solicita PIN de 4 dígitos
         pendingVerifyUsername = usernameKey;
         pendingVerifySnapData = data;
         document.getElementById('pin-verify-username').textContent = data.displayName || displayName;
@@ -824,7 +824,6 @@ function evaluateCommentSpam(text) {
   const raw = String(text || '').trim();
   const normalized = normalizeTextToken(raw);
 
-  // 1. Filtro contra links (http, www, .com, encurtadores, etc.)
   const linkPatterns = [
     /https?:\/\//i,
     /www\./i,
@@ -839,7 +838,6 @@ function evaluateCommentSpam(text) {
     }
   }
 
-  // 2. Filtro contra flood e mensagens repetidas rápidas
   const now = Date.now();
   let history = [];
   try {
@@ -860,7 +858,6 @@ function evaluateCommentSpam(text) {
     return { blocked: true, reason: 'auto_flood' };
   }
 
-  // 3. Filtro contra lista configurável de palavrões/ofensas em português
   const padded = ` ${normalized.replace(/[^a-z0-9]+/g, ' ')} `;
   for (const badWord of SPAM_CONFIG.profanityList) {
     const cleanBad = normalizeTextToken(badWord);
@@ -908,8 +905,6 @@ async function loadComments(poemId) {
       return tb - ta;
     });
 
-    // Shadowban silencioso: oculta comentários bloqueados para terceiros,
-    // mas mantém normalmente visível para o aparelho/perfil do autor.
     const visibleItems = items.filter((c) => {
       if (!c.shadowbanned) return true;
       const sameUser = reader && c.usernameKey === reader.usernameKey;
@@ -994,7 +989,6 @@ async function submitCommentText(rawText) {
     let shadowbanned = spamResult.blocked;
     let shadowbanReason = spamResult.reason;
 
-    // Checa também se o usuário já foi marcado com shadowban pelo administrador
     try {
       const readerSnap = await getDoc(doc(db, 'readers', reader.usernameKey));
       if (readerSnap.exists() && readerSnap.data().shadowbanned === true) {
@@ -1020,7 +1014,6 @@ async function submitCommentText(rawText) {
     recordFloodHistory(text);
     input.value = '';
     document.getElementById('comment-char-count').textContent = '0 / 600';
-    // Sem avisar o usuário caso tenha caído no shadowban
     showToast('Comentário publicado!', 'success');
     await loadComments(currentPoem.code);
   } catch (err) {
@@ -1078,6 +1071,28 @@ async function handleReportSubmit(e) {
 // ============================================================================
 // CARREGAMENTO DE POEMA ÚNICO E ROTEAMENTO INICIAL
 // ============================================================================
+async function maybeIncrementPoemView(poemRef, poemCode) {
+  const sessionViewKey = `poema_visto_${poemCode}`;
+  if (sessionStorage.getItem(sessionViewKey)) return;
+
+  // 1. Flag local do navegador (útil para testes do admin mesmo sem usuário logado)
+  if (localStorage.getItem(LS_IGNORE_VIEWS) === '1') return;
+
+  // 2. Flag ignoreViews do leitor ativo no Firestore
+  const reader = getActiveReader();
+  if (reader && SITE_CONFIG.isConfigured) {
+    try {
+      const readerSnap = await getDoc(doc(db, 'readers', reader.usernameKey));
+      if (readerSnap.exists() && readerSnap.data().ignoreViews === true) {
+        return;
+      }
+    } catch (e) {}
+  }
+
+  sessionStorage.setItem(sessionViewKey, '1');
+  updateDoc(poemRef, { views: increment(1) }).catch(() => {});
+}
+
 async function loadSinglePoem(code) {
   showOnlyView('view-loading');
 
@@ -1102,13 +1117,8 @@ async function loadSinglePoem(code) {
     renderPoemCard(currentPoem);
     showOnlyView('view-poem');
 
-    // Registra na coleção pessoal e contabiliza visualização única por sessão
     await recordFoundPoem(currentPoem.code);
-    const sessionViewKey = `poema_visto_${currentPoem.code}`;
-    if (!sessionStorage.getItem(sessionViewKey)) {
-      sessionStorage.setItem(sessionViewKey, '1');
-      updateDoc(poemRef, { views: increment(1) }).catch(() => {});
-    }
+    await maybeIncrementPoemView(poemRef, currentPoem.code);
 
     await Promise.all([loadRatings(currentPoem.code), loadComments(currentPoem.code)]);
   } catch (err) {

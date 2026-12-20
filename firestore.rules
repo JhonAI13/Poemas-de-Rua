@@ -53,9 +53,7 @@ service cloud.firestore {
 
     // =========================================================================
     // LEITORES (Sem senha: nome único + deviceToken + hash do PIN de 4 dígitos)
-    // - get público para checar disponibilidade, status shadowban e validar PIN
-    // - list exclusivo do admin
-    // - visitante nunca pode alterar o próprio campo 'shadowbanned'
+    // - visitante nunca pode alterar 'shadowbanned' nem 'ignoreViews'
     // =========================================================================
     match /readers/{usernameKey} {
       allow get: if true;
@@ -75,12 +73,14 @@ service cloud.firestore {
         && request.resource.data.authorizedTokens.size() == 1
         && request.resource.data.foundPoems is list
         && request.resource.data.foundPoems.size() <= 500
-        && request.resource.data.shadowbanned == false;
+        && request.resource.data.shadowbanned == false
+        && request.resource.data.get('ignoreViews', false) == false;
 
       allow update: if isAdmin() || (
         request.resource.data.usernameKey == resource.data.usernameKey
         && request.resource.data.pinHash == resource.data.pinHash
         && request.resource.data.shadowbanned == resource.data.shadowbanned
+        && request.resource.data.get('ignoreViews', false) == resource.data.get('ignoreViews', false)
         && request.resource.data.displayName is string
         && request.resource.data.displayName.size() >= 2
         && request.resource.data.displayName.size() <= 30
@@ -100,9 +100,6 @@ service cloud.firestore {
 
     // =========================================================================
     // COMENTÁRIOS
-    // - leitura pública (shadowbanned fica oculto na camada da interface para terceiros)
-    // - criação exige perfil de leitor válido e deviceToken autorizado
-    // - edição (liberar/shadowban) e exclusão exclusivos do admin
     // =========================================================================
     match /comments/{commentId} {
       allow read: if true;
@@ -122,8 +119,6 @@ service cloud.firestore {
 
     // =========================================================================
     // DENÚNCIAS (!)
-    // - qualquer leitor pode enviar uma denúncia
-    // - leitura, resolução e exclusão exclusivos do admin
     // =========================================================================
     match /reports/{reportId} {
       allow read: if isAdmin();
@@ -137,6 +132,13 @@ service cloud.firestore {
         && request.resource.data.reason.size() <= 300
         && request.resource.data.status == 'pending';
       allow update, delete: if isAdmin();
+    }
+
+    // =========================================================================
+    // MODELOS DE ETIQUETA HTML/CSS PARA QR CODES
+    // =========================================================================
+    match /sticker_templates/{templateId} {
+      allow read, write: if isAdmin();
     }
   }
 }

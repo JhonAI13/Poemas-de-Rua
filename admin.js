@@ -33,19 +33,262 @@ import {
 let showToast = (msg) => alert(msg);
 let isDarkTheme = () => false;
 
+const LS_IGNORE_VIEWS = 'poemas_ignore_views';
+
 let allPoems = [];
 let allComments = [];
 let allReports = [];
 let allReaders = [];
+let allDbTemplates = [];
 
 let editingCode = null;
 let currentSeed = Math.floor(1 + Math.random() * 999999);
 let importRows = [];
 let sqliteDbInstance = null;
 let pdfSelectionState = new Map(); // code -> { selected: bool, copies: number }
+let currentTemplateId = 'default_classic';
+
+const tableSortState = {
+  poems: { key: 'status', dir: 'desc' },
+  stats: { key: 'views', dir: 'desc' },
+  readers: { key: 'found', dir: 'desc' },
+};
 
 const CODE_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
 
+// ============================================================================
+// MODELOS INICIAIS DE ETIQUETAS (FALLBACK QUANDO FIRESTORE ESTIVER VAZIO)
+// ============================================================================
+const DEFAULT_STICKER_TEMPLATES = [
+  {
+    id: 'default_classic',
+    isDefault: true,
+    name: 'Clássico Papel',
+    widthMm: 55,
+    heightMm: 35,
+    html: `<div class="sticker classic">
+  <div class="qr-box">{{QR_SVG}}</div>
+  <div class="info">
+    <div class="kicker">{{PROJECT_NAME}}</div>
+    <div class="title">{{TITLE}}</div>
+    <div class="author">{{AUTHOR}}</div>
+    <div class="cta">Aponte a câmera · #{{CODE}}</div>
+  </div>
+</div>`,
+    css: `.sticker.classic {
+  width: 100%;
+  height: 100%;
+  background: #fdf8ec;
+  color: #261e16;
+  border: 0.4mm solid #8c5a3c;
+  padding: 2.5mm;
+  display: flex;
+  align-items: center;
+  gap: 2.8mm;
+  font-family: 'Cormorant Garamond', Georgia, serif;
+}
+.sticker.classic .qr-box {
+  width: 24mm;
+  height: 24mm;
+  flex-shrink: 0;
+}
+.sticker.classic .info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6mm;
+}
+.sticker.classic .kicker {
+  font-family: 'Plus Jakarta Sans', sans-serif;
+  font-size: 5.5pt;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: #8c5a3c;
+}
+.sticker.classic .title {
+  font-size: 8.5pt;
+  font-weight: 700;
+  line-height: 1.1;
+}
+.sticker.classic .title:empty { display: none; }
+.sticker.classic .author {
+  font-size: 7.2pt;
+  font-style: italic;
+  color: #5a4c3e;
+}
+.sticker.classic .cta {
+  margin-top: auto;
+  font-family: 'Courier Prime', monospace;
+  font-size: 5.5pt;
+  color: #6b5b4b;
+}`,
+  },
+  {
+    id: 'default_antiscam',
+    isDefault: true,
+    name: 'Anti-Golpe (Transparente)',
+    widthMm: 60,
+    heightMm: 38,
+    html: `<div class="sticker antiscam">
+  <div class="top-bar">POESIA URBANA · SEM CADASTRO OU APP</div>
+  <div class="main-row">
+    <div class="qr-box">{{QR_SVG}}</div>
+    <div class="copy">
+      <div class="headline">Leia um poema encontrado na rua</div>
+      <div class="url">{{SHORT_URL}}</div>
+      <div class="trust">Link público seguro · {{PROJECT_NAME}} · #{{CODE}}</div>
+    </div>
+  </div>
+</div>`,
+    css: `.sticker.antiscam {
+  width: 100%;
+  height: 100%;
+  background: #ffffff;
+  color: #141414;
+  border: 0.45mm solid #141414;
+  display: flex;
+  flex-direction: column;
+  font-family: 'Plus Jakarta Sans', sans-serif;
+}
+.sticker.antiscam .top-bar {
+  background: #141414;
+  color: #ffffff;
+  font-size: 5.3pt;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-align: center;
+  padding: 1.1mm 2mm;
+}
+.sticker.antiscam .main-row {
+  flex: 1;
+  padding: 2.2mm 2.6mm;
+  display: flex;
+  align-items: center;
+  gap: 2.6mm;
+}
+.sticker.antiscam .qr-box {
+  width: 24mm;
+  height: 24mm;
+  flex-shrink: 0;
+  border: 0.25mm solid #d4d4d4;
+}
+.sticker.antiscam .copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1.1mm;
+}
+.sticker.antiscam .headline {
+  font-size: 8pt;
+  font-weight: 700;
+  line-height: 1.15;
+}
+.sticker.antiscam .url {
+  font-family: 'Courier Prime', monospace;
+  font-size: 5.4pt;
+  line-height: 1.25;
+  word-break: break-all;
+  background: #f2f2f2;
+  padding: 0.8mm 1.1mm;
+  border-radius: 0.8mm;
+}
+.sticker.antiscam .trust {
+  font-size: 5.2pt;
+  color: #555555;
+}`,
+  },
+  {
+    id: 'default_sincere',
+    isDefault: true,
+    name: 'Autor Sincero',
+    widthMm: 58,
+    heightMm: 36,
+    html: `<div class="sticker sincere">
+  <div class="qr-box">{{QR_SVG}}</div>
+  <div class="note">
+    <div class="quote">"Fiz este projeto pois eu mesmo não leio poemas, mas acho que as pessoas deveriam ler mais poemas."</div>
+    <div class="bottom">
+      <span class="brand">{{PROJECT_NAME}}</span>
+      <span class="code">#{{CODE}}</span>
+    </div>
+  </div>
+</div>`,
+    css: `.sticker.sincere {
+  width: 100%;
+  height: 100%;
+  background: #f6efe0;
+  color: #241d15;
+  border: 0.35mm dashed #6e5944;
+  padding: 2.5mm;
+  display: flex;
+  align-items: center;
+  gap: 2.6mm;
+  font-family: 'Courier Prime', monospace;
+}
+.sticker.sincere .qr-box {
+  width: 24mm;
+  height: 24mm;
+  flex-shrink: 0;
+}
+.sticker.sincere .note {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+.sticker.sincere .quote {
+  font-family: 'Caveat', cursive;
+  font-size: 9pt;
+  line-height: 1.08;
+  color: #2d2217;
+}
+.sticker.sincere .bottom {
+  border-top: 0.25mm solid rgba(36, 29, 21, 0.25);
+  padding-top: 1mm;
+  display: flex;
+  justify-content: space-between;
+  font-size: 5.2pt;
+  color: #6e5944;
+}`,
+  },
+];
+
+const STICKER_AI_PROMPT = `Atue como designer gráfico especialista em impressão térmica e adesivos urbanos para o projeto "Poemas de Rua".
+
+Crie um novo modelo de etiqueta (adesivo com QR Code) em HTML + CSS puro para ser colado em postes, muros e pontos de ônibus.
+
+VARIÁVEIS OBRIGATÓRIAS / DISPONÍVEIS (use exatamente com chaves duplas):
+- {{QR_SVG}} -> SVG vetorial do QR Code (coloque dentro de um container com largura e altura quadradas mínimas de 20mm x 20mm para garantir leitura rápida no celular).
+- {{CODE}} -> Código curto do poema (ex: fn7mwv).
+- {{TITLE}} -> Título do poema (pode vir vazio! Use .classe:empty { display: none; } no CSS).
+- {{AUTHOR}} -> Nome do autor.
+- {{YEAR}} -> Ano do poema (pode vir vazio!).
+- {{NOTES}} -> Local/observação (pode vir vazio!).
+- {{URL}} -> URL completa do QR.
+- {{SHORT_URL}} -> URL curta sem https:// (ótimo para passar confiança anti-golpe).
+- {{PROJECT_NAME}} -> Nome do projeto.
+
+LIMITES FÍSICOS E REGRAS DE CSS PARA IMPRESSÃO:
+1. Dimensão física recomendada do adesivo: entre 45mm x 30mm e 65mm x 42mm (informe a largura e altura em mm sugeridas).
+2. O elemento raiz do HTML deve ser uma única <div class="sticker meu-estilo"> com width: 100%; height: 100%; box-sizing: border-box;.
+3. Use unidades físicas em mm para espaçamentos/tamanhos e pt para fontes (nunca use fontes menores que 5.2pt).
+4. Alto contraste para leitura em rua (sol/sombra) e sem position: fixed.
+5. Fontes já carregadas na página de impressão: 'Cormorant Garamond', 'Courier Prime', 'Plus Jakarta Sans', 'Caveat'.
+6. Não inclua tags <html>, <head> ou <body>.
+
+FORMATO DE RESPOSTA:
+Entregue dois blocos separados prontos para colar no painel:
+1) Bloco HTML da Etiqueta
+2) Bloco CSS da Etiqueta (e informe as medidas sugeridas em mm).`;
+
+// ============================================================================
+// UTILITÁRIOS
+// ============================================================================
 function escapeHtml(str) {
   return String(str || '')
     .replace(/&/g, '&amp;')
@@ -79,6 +322,65 @@ function toMs(val) {
   if (typeof val === 'number') return val;
   if (typeof val.toMillis === 'function') return val.toMillis();
   return 0;
+}
+
+function isBrowserViewsIgnored() {
+  return localStorage.getItem(LS_IGNORE_VIEWS) === '1';
+}
+
+function toggleBrowserViewsIgnored() {
+  const next = !isBrowserViewsIgnored();
+  if (next) {
+    localStorage.setItem(LS_IGNORE_VIEWS, '1');
+    showToast('Views deste navegador serão ignoradas nos testes!', 'success');
+  } else {
+    localStorage.removeItem(LS_IGNORE_VIEWS);
+    showToast('Contagem de views deste navegador reativada.', 'info');
+  }
+  syncIgnoreBrowserButtonsUI();
+}
+
+function syncIgnoreBrowserButtonsUI() {
+  const ignored = isBrowserViewsIgnored();
+  ['btn-topbar-ignore-views', 'btn-readers-ignore-views'].forEach((id) => {
+    const btn = document.getElementById(id);
+    if (!btn) return;
+    btn.classList.toggle('btn-ignore-active', ignored);
+    if (id === 'btn-topbar-ignore-views') {
+      btn.textContent = ignored
+        ? 'Views deste navegador: BLOQUEADAS'
+        : 'Não contar views deste navegador';
+    } else {
+      btn.textContent = ignored
+        ? 'Views deste meu navegador: BLOQUEADAS (Clique para reativar)'
+        : 'Não contar views deste meu navegador';
+    }
+  });
+}
+
+function toggleSortState(tableKey, sortKey) {
+  const cur = tableSortState[tableKey];
+  if (cur.key === sortKey) {
+    cur.dir = cur.dir === 'asc' ? 'desc' : 'asc';
+  } else {
+    cur.key = sortKey;
+    cur.dir = sortKey === 'views' || sortKey === 'comments' || sortKey === 'found' || sortKey === 'status' ? 'desc' : 'asc';
+  }
+}
+
+function updateSortIndicators(tableSelector, sortState) {
+  const headers = document.querySelectorAll(`${tableSelector} th.sortable`);
+  headers.forEach((th) => {
+    const ind = th.querySelector('.sort-ind');
+    if (!ind) return;
+    if (th.dataset.sortKey === sortState.key) {
+      th.classList.add('sort-active');
+      ind.textContent = sortState.dir === 'asc' ? '▲' : '▼';
+    } else {
+      th.classList.remove('sort-active');
+      ind.textContent = '↕';
+    }
+  });
 }
 
 // ============================================================================
@@ -175,6 +477,13 @@ function renderAdminShell(root, user, emailWarning) {
       ? SITE_CONFIG.baseUrl
       : `${window.location.origin}${window.location.pathname}`;
 
+  const quickTags = [
+    'borboleta', 'amor', 'noite', 'sol', 'estrelas', 'chuva',
+    'mar', 'montanha', 'cidade', 'estrada', 'casa', 'farol',
+    'arvore', 'flor', 'tempo', 'barco', 'peixe', 'gato',
+    'livro', 'cafe', 'musica',
+  ];
+
   root.innerHTML = `
     <div class="admin-shell">
       <div class="admin-topbar">
@@ -184,6 +493,7 @@ function renderAdminShell(root, user, emailWarning) {
           ${emailWarning ? `<p class="form-msg error" style="margin-top:0.45rem;">${escapeHtml(emailWarning)}</p>` : ''}
         </div>
         <div class="inline-row">
+          <button type="button" id="btn-topbar-ignore-views" class="btn-ghost btn-sm"></button>
           <button type="button" id="btn-admin-refresh" class="btn-secondary btn-sm">Atualizar dados</button>
           <button type="button" id="btn-admin-logout" class="btn-ghost btn-sm danger-text">Sair</button>
         </div>
@@ -237,17 +547,10 @@ function renderAdminShell(root, user, emailWarning) {
               </div>
 
               <div class="form-group">
-                <label for="adm-tags" class="field-label">Tags (ocultas ao leitor — usadas na arte SVG)</label>
-                <input type="text" id="adm-tags" class="text-input" placeholder="Ex.: borboleta, noite, amor" />
+                <label for="adm-tags" class="field-label">Tags (ocultas ao leitor — usadas na arte SVG V2)</label>
+                <input type="text" id="adm-tags" class="text-input" placeholder="Ex.: mar, montanha, barco, noite" />
                 <div class="tag-suggestions">
-                  <button type="button" class="tag-chip" data-tag="borboleta">borboleta</button>
-                  <button type="button" class="tag-chip" data-tag="amor">amor</button>
-                  <button type="button" class="tag-chip" data-tag="noite">noite</button>
-                  <button type="button" class="tag-chip" data-tag="lua">lua</button>
-                  <button type="button" class="tag-chip" data-tag="mar">mar</button>
-                  <button type="button" class="tag-chip" data-tag="flor">flor</button>
-                  <button type="button" class="tag-chip" data-tag="tempo">tempo</button>
-                  <button type="button" class="tag-chip" data-tag="cidade">cidade</button>
+                  ${quickTags.map((t) => `<button type="button" class="tag-chip" data-tag="${t}">${t}</button>`).join('')}
                 </div>
               </div>
 
@@ -337,13 +640,14 @@ function renderAdminShell(root, user, emailWarning) {
             <input type="search" id="adm-poems-search" class="text-input" style="max-width:260px;" placeholder="Buscar código, título ou tag..." />
           </div>
           <div class="admin-table-wrap">
-            <table class="admin-table">
+            <table id="adm-poems-table" class="admin-table">
               <thead>
                 <tr>
-                  <th>Código</th>
-                  <th>Poema / Autor</th>
-                  <th>Tags (ocultas)</th>
-                  <th>Views</th>
+                  <th class="sortable" data-sort-table="poems" data-sort-key="code">Código <span class="sort-ind">↕</span></th>
+                  <th class="sortable" data-sort-table="poems" data-sort-key="title">Poema / Autor <span class="sort-ind">↕</span></th>
+                  <th class="sortable" data-sort-table="poems" data-sort-key="tags">Tags (ocultas) <span class="sort-ind">↕</span></th>
+                  <th class="sortable" data-sort-table="poems" data-sort-key="status">Status / Data <span class="sort-ind">↕</span></th>
+                  <th class="sortable" data-sort-table="poems" data-sort-key="views">Views <span class="sort-ind">↕</span></th>
                   <th>Ações</th>
                 </tr>
               </thead>
@@ -372,7 +676,6 @@ function renderAdminShell(root, user, emailWarning) {
             <button type="button" id="btn-download-json-sample" class="btn-ghost btn-sm">Baixar modelo .json</button>
           </div>
 
-          <!-- Mapeamento de colunas para SQLite (.db) -->
           <div id="sqlite-mapper-box" class="hidden" style="margin-top:1rem; padding:1rem; border-radius:12px; background:var(--bg-surface); border:1px solid var(--border);">
             <h3 class="section-subtitle" style="font-size:1.1rem; margin-bottom:0.65rem;">Mapeamento de Colunas SQLite</h3>
             <div class="admin-form-grid cols-3">
@@ -411,7 +714,6 @@ function renderAdminShell(root, user, emailWarning) {
             </div>
           </div>
 
-          <!-- Preview da Importação -->
           <div id="import-preview-box" class="hidden" style="margin-top:1.1rem;">
             <div class="interaction-header">
               <h3 class="section-subtitle">Pré-visualização (<span id="import-count-label">0</span> poemas encontrados)</h3>
@@ -458,12 +760,20 @@ function renderAdminShell(root, user, emailWarning) {
         </div>
       </section>
 
-      <!-- ABA 3: GERADOR DE PDF QR -->
+      <!-- ABA 3: GERADOR DE PDF QR + ETIQUETAS HTML CUSTOMIZADAS -->
       <section id="tab-pdf" class="admin-panel hidden">
         <div class="admin-grid-2">
           <div class="admin-card">
             <h2 class="section-subtitle" style="margin-bottom:0.85rem;">Configurações da Folha e Adesivos</h2>
             <div class="admin-form-grid">
+              <div class="form-group">
+                <label for="pdf-render-mode" class="field-label">Modo de Geração</label>
+                <select id="pdf-render-mode" class="select-input">
+                  <option value="simple">Grade Simples (jsPDF — download direto)</option>
+                  <option value="html">Etiqueta HTML Customizada — Imprimir / Salvar PDF</option>
+                </select>
+              </div>
+
               <div class="form-group">
                 <label for="pdf-base-url" class="field-label">URL base do site (destino dos QR Codes)</label>
                 <input type="url" id="pdf-base-url" class="text-input" value="${escapeHtml(defaultBaseUrl)}" />
@@ -475,34 +785,108 @@ function renderAdminShell(root, user, emailWarning) {
                   <select id="pdf-paper" class="select-input">${paperOptionsHtml}</select>
                 </div>
                 <div class="form-group">
-                  <label for="pdf-qr-size" class="field-label">Tamanho físico do QR (mm)</label>
-                  <input type="number" id="pdf-qr-size" class="text-input" min="15" max="100" step="1" value="30" />
-                </div>
-              </div>
-
-              <div class="admin-form-grid cols-3">
-                <div class="form-group">
-                  <label for="pdf-padding" class="field-label">Borda interna (mm)</label>
-                  <input type="number" id="pdf-padding" class="text-input" min="1" max="15" step="0.5" value="3" />
-                </div>
-                <div class="form-group">
-                  <label for="pdf-gap" class="field-label">Espaçamento (mm)</label>
-                  <input type="number" id="pdf-gap" class="text-input" min="0" max="20" step="0.5" value="4" />
-                </div>
-                <div class="form-group">
                   <label for="pdf-margin" class="field-label">Margem folha (mm)</label>
                   <input type="number" id="pdf-margin" class="text-input" min="4" max="25" step="1" value="10" />
                 </div>
               </div>
 
-              <div class="form-group">
-                <label for="pdf-label-mode" class="field-label">Micro-identificação abaixo do QR</label>
-                <select id="pdf-label-mode" class="select-input">
-                  <option value="code_title">Código + Título curto (recomendado)</option>
-                  <option value="code">Apenas micro-código (#k7m2x9)</option>
-                  <option value="title">Apenas título minúsculo</option>
-                  <option value="none">Nenhuma (somente o QR Code)</option>
-                </select>
+              <!-- Opções do modo Grade Simples (jsPDF) -->
+              <div id="pdf-simple-options" class="admin-form-grid">
+                <div class="admin-form-grid cols-3">
+                  <div class="form-group">
+                    <label for="pdf-qr-size" class="field-label">Tamanho QR (mm)</label>
+                    <input type="number" id="pdf-qr-size" class="text-input" min="15" max="100" step="1" value="30" />
+                  </div>
+                  <div class="form-group">
+                    <label for="pdf-padding" class="field-label">Borda interna (mm)</label>
+                    <input type="number" id="pdf-padding" class="text-input" min="1" max="15" step="0.5" value="3" />
+                  </div>
+                  <div class="form-group">
+                    <label for="pdf-gap" class="field-label">Espaçamento (mm)</label>
+                    <input type="number" id="pdf-gap" class="text-input" min="0" max="20" step="0.5" value="4" />
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label for="pdf-label-mode" class="field-label">Micro-identificação abaixo do QR</label>
+                  <select id="pdf-label-mode" class="select-input">
+                    <option value="code_title">Código + Título curto (recomendado)</option>
+                    <option value="code">Apenas micro-código (#k7m2x9)</option>
+                    <option value="title">Apenas título minúsculo</option>
+                    <option value="none">Nenhuma (somente o QR Code)</option>
+                  </select>
+                </div>
+              </div>
+
+              <!-- Opções do modo Etiqueta HTML Customizada -->
+              <div id="pdf-html-options" class="admin-form-grid hidden">
+                <div class="admin-form-grid cols-3">
+                  <div class="form-group">
+                    <label for="pdf-html-width" class="field-label">Largura etiqueta (mm)</label>
+                    <input type="number" id="pdf-html-width" class="text-input" min="20" max="195" step="1" value="55" />
+                  </div>
+                  <div class="form-group">
+                    <label for="pdf-html-height" class="field-label">Altura (mm, 0=auto)</label>
+                    <input type="number" id="pdf-html-height" class="text-input" min="0" max="260" step="1" value="35" />
+                  </div>
+                  <div class="form-group">
+                    <label for="pdf-html-gap" class="field-label">Espaçamento (mm)</label>
+                    <input type="number" id="pdf-html-gap" class="text-input" min="0" max="20" step="0.5" value="4" />
+                  </div>
+                </div>
+
+                <div class="tpl-editor-box">
+                  <div class="interaction-header" style="margin-bottom:0.5rem;">
+                    <label for="tpl-select" class="field-label">Modelo de Etiqueta (Firestore: sticker_templates)</label>
+                    <div class="inline-row">
+                      <button type="button" id="btn-tpl-new" class="btn-ghost btn-sm">Novo</button>
+                      <button type="button" id="btn-tpl-save" class="btn-secondary btn-sm">Salvar no Banco</button>
+                      <button type="button" id="btn-tpl-save-copy" class="btn-ghost btn-sm">Salvar Cópia</button>
+                      <button type="button" id="btn-tpl-delete" class="btn-ghost btn-sm danger-text">Excluir</button>
+                    </div>
+                  </div>
+
+                  <div class="admin-form-grid cols-2" style="margin-bottom:0.65rem;">
+                    <div class="form-group">
+                      <select id="tpl-select" class="select-input"></select>
+                    </div>
+                    <div class="form-group">
+                      <input type="text" id="tpl-name" class="text-input" placeholder="Nome do modelo" maxlength="80" />
+                    </div>
+                  </div>
+
+                  <p class="muted-small" style="margin-bottom:0.5rem;">
+                    Variáveis: <code>{{QR_SVG}}</code> <code>{{CODE}}</code> <code>{{TITLE}}</code> <code>{{AUTHOR}}</code> <code>{{YEAR}}</code> <code>{{NOTES}}</code> <code>{{URL}}</code> <code>{{SHORT_URL}}</code> <code>{{PROJECT_NAME}}</code>
+                  </p>
+
+                  <div class="form-group" style="margin-bottom:0.6rem;">
+                    <label for="tpl-html" class="field-label">HTML da Etiqueta</label>
+                    <textarea id="tpl-html" class="comment-textarea code-textarea" rows="6"></textarea>
+                  </div>
+
+                  <div class="form-group" style="margin-bottom:0.7rem;">
+                    <label for="tpl-css" class="field-label">CSS da Etiqueta</label>
+                    <textarea id="tpl-css" class="comment-textarea code-textarea" rows="7"></textarea>
+                  </div>
+
+                  <div class="form-group" style="margin-bottom:0.7rem;">
+                    <span class="field-label">Pré-visualização da Etiqueta (escala real aproximada)</span>
+                    <iframe id="tpl-live-preview" class="tpl-preview-frame" sandbox="" title="Prévia da etiqueta HTML"></iframe>
+                  </div>
+
+                  <div class="prompt-box">
+                    <div class="interaction-header" style="margin-bottom:0.35rem;">
+                      <span class="field-label">Criar novos estilos com outra IA</span>
+                      <button type="button" id="btn-copy-sticker-prompt" class="btn-secondary btn-sm">
+                        Copiar Prompt para outra IA criar estilos
+                      </button>
+                    </div>
+                    <details>
+                      <summary class="muted-small" style="cursor:pointer;">Visualizar texto do prompt embutido</summary>
+                      <textarea class="comment-textarea code-textarea" rows="7" readonly style="margin-top:0.45rem; font-size:0.78rem;">${escapeHtml(STICKER_AI_PROMPT)}</textarea>
+                    </details>
+                  </div>
+                </div>
               </div>
 
               <label class="inline-row" style="cursor:pointer;">
@@ -560,14 +944,14 @@ function renderAdminShell(root, user, emailWarning) {
         <div class="admin-grid-2" style="margin-top:1.1rem;">
           <div class="admin-card">
             <h2 class="section-subtitle" style="margin-bottom:0.75rem;">Visualizações por Poema</h2>
-            <div class="admin-table-wrap">
-              <table class="admin-table">
+            <div class="admin-table-wrap preview-scroll">
+              <table id="adm-stats-table" class="admin-table">
                 <thead>
                   <tr>
-                    <th>Código</th>
-                    <th>Poema / Autor</th>
-                    <th>Views</th>
-                    <th>Comentários</th>
+                    <th class="sortable" data-sort-table="stats" data-sort-key="code">Código <span class="sort-ind">↕</span></th>
+                    <th class="sortable" data-sort-table="stats" data-sort-key="title">Poema / Autor <span class="sort-ind">↕</span></th>
+                    <th class="sortable" data-sort-table="stats" data-sort-key="views">Views <span class="sort-ind">↕</span></th>
+                    <th class="sortable" data-sort-table="stats" data-sort-key="comments">Comentários <span class="sort-ind">↕</span></th>
                   </tr>
                 </thead>
                 <tbody id="adm-stats-tbody"></tbody>
@@ -580,6 +964,34 @@ function renderAdminShell(root, user, emailWarning) {
             <div id="adm-shadow-users-list"></div>
           </div>
         </div>
+
+        <!-- LISTA COMPLETA DE TODOS OS USUÁRIOS (readers) + BLOQUEIO DE VIEWS -->
+        <div class="admin-card" style="margin-top:1.1rem;">
+          <div class="interaction-header">
+            <div>
+              <h2 class="section-subtitle">Todos os Leitores / Usuários (<span id="adm-readers-count">0</span>)</h2>
+              <p class="muted-small">Inclui leitores que nunca comentaram. Marque contas de teste para não inflar as visualizações.</p>
+            </div>
+            <div class="inline-row">
+              <button type="button" id="btn-readers-ignore-views" class="btn-secondary btn-sm"></button>
+              <input type="search" id="adm-readers-search" class="text-input" style="max-width:220px;" placeholder="Filtrar nome ou @user..." />
+            </div>
+          </div>
+          <div class="admin-table-wrap preview-scroll">
+            <table id="adm-readers-table" class="admin-table">
+              <thead>
+                <tr>
+                  <th class="sortable" data-sort-table="readers" data-sort-key="name">Usuário <span class="sort-ind">↕</span></th>
+                  <th class="sortable" data-sort-table="readers" data-sort-key="found">Poemas encontrados <span class="sort-ind">↕</span></th>
+                  <th class="sortable" data-sort-table="readers" data-sort-key="shadow">Shadowban <span class="sort-ind">↕</span></th>
+                  <th class="sortable" data-sort-table="readers" data-sort-key="ignoreViews">Contagem de Views <span class="sort-ind">↕</span></th>
+                  <th>Ações</th>
+                </tr>
+              </thead>
+              <tbody id="adm-readers-tbody"></tbody>
+            </table>
+          </div>
+        </div>
       </section>
     </div>
   `;
@@ -588,9 +1000,12 @@ function renderAdminShell(root, user, emailWarning) {
 }
 
 function bindAdminEvents() {
-  // Logout / Refresh
+  // Logout / Refresh / Toggle ignorar views do navegador
   document.getElementById('btn-admin-logout').addEventListener('click', () => signOut(auth));
   document.getElementById('btn-admin-refresh').addEventListener('click', refreshAllAdminData);
+  document.getElementById('btn-topbar-ignore-views').addEventListener('click', toggleBrowserViewsIgnored);
+  document.getElementById('btn-readers-ignore-views').addEventListener('click', toggleBrowserViewsIgnored);
+  syncIgnoreBrowserButtonsUI();
 
   // Tabs
   document.querySelectorAll('.admin-tab-btn').forEach((btn) => {
@@ -601,6 +1016,18 @@ function bindAdminEvents() {
       document.querySelectorAll('.admin-panel').forEach((panel) => {
         panel.classList.toggle('hidden', panel.id !== `tab-${target}`);
       });
+    });
+  });
+
+  // Ordenação clicável das 3 tabelas
+  document.querySelectorAll('th.sortable').forEach((th) => {
+    th.addEventListener('click', () => {
+      const table = th.dataset.sortTable;
+      const key = th.dataset.sortKey;
+      toggleSortState(table, key);
+      if (table === 'poems') renderAdminPoemsTable();
+      else if (table === 'stats') renderStatsTable();
+      else if (table === 'readers') renderReadersTable();
     });
   });
 
@@ -720,11 +1147,40 @@ function bindAdminEvents() {
     });
   });
 
-  // Tab 3: PDF
-  ['pdf-paper', 'pdf-qr-size', 'pdf-padding', 'pdf-gap', 'pdf-margin', 'pdf-label-mode', 'pdf-cut-lines'].forEach((id) => {
-    document.getElementById(id).addEventListener('input', updatePdfSummary);
-    document.getElementById(id).addEventListener('change', updatePdfSummary);
+  // Tab 3: PDF & Etiquetas HTML
+  document.getElementById('pdf-render-mode').addEventListener('change', togglePdfRenderModeUI);
+  [
+    'pdf-base-url', 'pdf-paper', 'pdf-qr-size', 'pdf-padding', 'pdf-gap',
+    'pdf-margin', 'pdf-label-mode', 'pdf-cut-lines',
+    'pdf-html-width', 'pdf-html-height', 'pdf-html-gap',
+  ].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.addEventListener('input', () => { updatePdfSummary(); renderStickerLivePreview(); });
+      el.addEventListener('change', () => { updatePdfSummary(); renderStickerLivePreview(); });
+    }
   });
+
+  document.getElementById('tpl-select').addEventListener('change', (e) => {
+    loadTemplateIntoEditor(e.target.value);
+  });
+  ['tpl-html', 'tpl-css'].forEach((id) => {
+    document.getElementById(id).addEventListener('input', renderStickerLivePreview);
+  });
+  document.getElementById('btn-tpl-new').addEventListener('click', handleNewStickerTemplate);
+  document.getElementById('btn-tpl-save').addEventListener('click', () => handleSaveStickerTemplate(false));
+  document.getElementById('btn-tpl-save-copy').addEventListener('click', () => handleSaveStickerTemplate(true));
+  document.getElementById('btn-tpl-delete').addEventListener('click', handleDeleteStickerTemplate);
+
+  document.getElementById('btn-copy-sticker-prompt').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(STICKER_AI_PROMPT);
+      showToast('Prompt copiado! Cole em outra IA para gerar novos estilos.', 'success');
+    } catch (e) {
+      prompt('Copie o prompt abaixo:', STICKER_AI_PROMPT);
+    }
+  });
+
   document.getElementById('btn-pdf-sel-all').addEventListener('click', () => {
     allPoems.forEach((p) => {
       const cur = pdfSelectionState.get(p.code) || { copies: 1 };
@@ -757,7 +1213,14 @@ function bindAdminEvents() {
     });
     renderPdfPoemList();
   });
-  document.getElementById('btn-generate-pdf').addEventListener('click', handleGeneratePdf);
+  document.getElementById('btn-generate-pdf').addEventListener('click', handleGeneratePdfOrPrint);
+
+  // Tab 4: Filtro de leitores
+  document.getElementById('adm-readers-search').addEventListener('input', renderReadersTable);
+
+  populateStickerTemplateSelect();
+  loadTemplateIntoEditor(currentTemplateId);
+  togglePdfRenderModeUI();
 }
 
 // ============================================================================
@@ -772,6 +1235,17 @@ async function refreshAllAdminData() {
       getDocs(collection(db, 'readers')),
     ]);
 
+    // sticker_templates carregado isoladamente para não quebrar antes de republicar firestore.rules
+    try {
+      const tplSnap = await getDocs(collection(db, 'sticker_templates'));
+      allDbTemplates = tplSnap.docs
+        .map((d) => ({ id: d.id, isDefault: false, ...d.data() }))
+        .sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'pt-BR'));
+    } catch (tplErr) {
+      console.warn('sticker_templates indisponível (verifique firestore.rules):', tplErr);
+      allDbTemplates = [];
+    }
+
     allPoems = poemsSnap.docs
       .map((d) => ({ id: d.id, code: d.id, ...d.data() }))
       .sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt));
@@ -784,9 +1258,12 @@ async function refreshAllAdminData() {
       .map((d) => ({ id: d.id, ...d.data() }))
       .sort((a, b) => (b.createdAtMs || toMs(b.createdAt)) - (a.createdAtMs || toMs(a.createdAt)));
 
-    allReaders = readersSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    allReaders = readersSnap.docs.map((d) => ({
+      id: d.id,
+      usernameKey: d.data().usernameKey || d.id,
+      ...d.data(),
+    }));
 
-    // Inicializa mapa de seleção do PDF preservando escolhas já feitas
     for (const p of allPoems) {
       if (!pdfSelectionState.has(p.code)) {
         pdfSelectionState.set(p.code, { selected: true, copies: 1 });
@@ -800,6 +1277,7 @@ async function refreshAllAdminData() {
       }
     }
 
+    populateStickerTemplateSelect();
     renderAdminPoemsTable();
     renderPdfPoemList();
     renderModerationAndStats();
@@ -810,7 +1288,7 @@ async function refreshAllAdminData() {
 }
 
 // ============================================================================
-// ABA 1: FORMULÁRIO DE POEMA + PREVIEW + TABELA
+// ABA 1: FORMULÁRIO DE POEMA + PREVIEW + TABELA ORDENÁVEL
 // ============================================================================
 function resetPoemForm() {
   editingCode = null;
@@ -1001,10 +1479,36 @@ function renderAdminPoemsTable() {
     return hay.includes(search);
   });
 
+  const { key, dir } = tableSortState.poems;
+  const mult = dir === 'asc' ? 1 : -1;
+  const sorted = [...filtered].sort((a, b) => {
+    if (key === 'code') {
+      return mult * String(a.code || '').localeCompare(String(b.code || ''), 'pt-BR');
+    }
+    if (key === 'title') {
+      const ta = `${a.title || (a.body || '').split('\n')[0]} ${a.author || ''}`;
+      const tb = `${b.title || (b.body || '').split('\n')[0]} ${b.author || ''}`;
+      return mult * ta.localeCompare(tb, 'pt-BR', { sensitivity: 'base' });
+    }
+    if (key === 'tags') {
+      const ga = (a.tags || []).join(', ');
+      const gb = (b.tags || []).join(', ');
+      return mult * ga.localeCompare(gb, 'pt-BR', { sensitivity: 'base' });
+    }
+    if (key === 'views') {
+      return mult * ((Number(a.views) || 0) - (Number(b.views) || 0));
+    }
+    const pa = a.qrPrintedAt ? 1 : 0;
+    const pb = b.qrPrintedAt ? 1 : 0;
+    if (pa !== pb) return mult * (pa - pb);
+    return mult * (toMs(a.createdAt) - toMs(b.createdAt));
+  });
+
+  updateSortIndicators('#adm-poems-table', tableSortState.poems);
   countEl.textContent = String(allPoems.length);
 
-  if (filtered.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="5" class="muted-small">Nenhum poema encontrado.</td></tr>';
+  if (sorted.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="6" class="muted-small">Nenhum poema encontrado.</td></tr>';
     return;
   }
 
@@ -1013,19 +1517,22 @@ function renderAdminPoemsTable() {
     SITE_CONFIG.baseUrl ||
     `${window.location.origin}${window.location.pathname}`;
 
-  tbody.innerHTML = filtered
+  tbody.innerHTML = sorted
     .map((p) => {
       const titleOrFirst = p.title || (p.body || '').split('\n')[0].slice(0, 38) + '…';
       const tagsText = (p.tags || []).join(', ') || '—';
       const qrBadge = p.qrPrintedAt
         ? '<span class="badge-pill badge-ok">Impresso</span>'
         : '<span class="badge-pill badge-muted">Novo</span>';
+      const createdMs = toMs(p.createdAt);
+      const dateStr = createdMs ? new Date(createdMs).toLocaleDateString('pt-BR') : '—';
       return `
         <tr>
-          <td><code>${escapeHtml(p.code)}</code><br/>${qrBadge}</td>
+          <td><code>${escapeHtml(p.code)}</code></td>
           <td><strong>${escapeHtml(titleOrFirst)}</strong><br/><span class="muted-small">${escapeHtml(p.author || 'Anônimo')}</span></td>
           <td><span class="muted-small">${escapeHtml(tagsText)}</span></td>
-          <td>${Number(p.views) || 0}</td>
+          <td>${qrBadge}<br/><span class="muted-small">${escapeHtml(dateStr)}</span></td>
+          <td><strong>${Number(p.views) || 0}</strong></td>
           <td>
             <div class="inline-row">
               <button type="button" class="btn-secondary btn-sm adm-edit-poem" data-code="${escapeHtml(p.code)}">Editar</button>
@@ -1429,8 +1936,289 @@ async function commitBatchImport() {
 }
 
 // ============================================================================
-// ABA 3: GERADOR DE PDF DE QR CODES
+// ABA 3: GERADOR DE PDF QR + ETIQUETAS HTML CUSTOMIZÁVEIS (FIRESTORE)
 // ============================================================================
+function generateQrSvgString(url) {
+  if (typeof window.qrcode !== 'function') {
+    throw new Error('Biblioteca qrcode-generator não carregada.');
+  }
+  const qr = window.qrcode(0, 'M');
+  qr.addData(url);
+  qr.make();
+  const count = qr.getModuleCount();
+  const total = count + 2; // 1 módulo de quiet zone branca em cada lado
+  let d = '';
+  for (let r = 0; r < count; r++) {
+    for (let c = 0; c < count; c++) {
+      if (qr.isDark(r, c)) {
+        d += `M${c + 1},${r + 1}h1v1h-1z`;
+      }
+    }
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}" width="100%" height="100%" shape-rendering="crispEdges" class="qr-svg"><rect width="${total}" height="${total}" fill="#ffffff"/><path d="${d}" fill="#111111"/></svg>`;
+}
+
+function getAllAvailableTemplates() {
+  return [...allDbTemplates, ...DEFAULT_STICKER_TEMPLATES];
+}
+
+function togglePdfRenderModeUI() {
+  const mode = document.getElementById('pdf-render-mode').value;
+  const isHtml = mode === 'html';
+  document.getElementById('pdf-simple-options').classList.toggle('hidden', isHtml);
+  document.getElementById('pdf-html-options').classList.toggle('hidden', !isHtml);
+  document.getElementById('btn-generate-pdf').textContent = isHtml
+    ? 'Abrir Folha de Impressão / Salvar PDF'
+    : 'Gerar e Baixar PDF de QR Codes';
+  updatePdfSummary();
+  if (isHtml) renderStickerLivePreview();
+}
+
+function populateStickerTemplateSelect() {
+  const sel = document.getElementById('tpl-select');
+  if (!sel) return;
+
+  let html = '';
+  if (allDbTemplates.length > 0) {
+    html += `<optgroup label="Salvos no Firestore">`;
+    html += allDbTemplates
+      .map((t) => `<option value="${escapeHtml(t.id)}">${escapeHtml(t.name || t.id)}</option>`)
+      .join('');
+    html += `</optgroup>`;
+    html += `<optgroup label="Modelos Iniciais (Base)">`;
+    html += DEFAULT_STICKER_TEMPLATES.map(
+      (t) => `<option value="${escapeHtml(t.id)}">${escapeHtml(t.name)} (Base)</option>`
+    ).join('');
+    html += `</optgroup>`;
+  } else {
+    html += `<optgroup label="Modelos Iniciais (Fallback)">`;
+    html += DEFAULT_STICKER_TEMPLATES.map(
+      (t) => `<option value="${escapeHtml(t.id)}">${escapeHtml(t.name)}</option>`
+    ).join('');
+    html += `</optgroup>`;
+  }
+
+  sel.innerHTML = html;
+
+  const available = getAllAvailableTemplates();
+  const exists = currentTemplateId && available.some((t) => t.id === currentTemplateId);
+  if (!exists) {
+    currentTemplateId = available[0]?.id || DEFAULT_STICKER_TEMPLATES[0].id;
+  }
+  sel.value = currentTemplateId;
+}
+
+function loadTemplateIntoEditor(templateId) {
+  const tpl = getAllAvailableTemplates().find((t) => t.id === templateId);
+  if (!tpl) return;
+
+  currentTemplateId = tpl.id;
+  document.getElementById('tpl-select').value = tpl.id;
+  document.getElementById('tpl-name').value = tpl.name || '';
+  document.getElementById('tpl-html').value = tpl.html || '';
+  document.getElementById('tpl-css').value = tpl.css || '';
+  if (tpl.widthMm) document.getElementById('pdf-html-width').value = String(tpl.widthMm);
+  if (tpl.heightMm !== undefined) document.getElementById('pdf-html-height').value = String(tpl.heightMm);
+
+  document.getElementById('btn-tpl-delete').disabled = Boolean(tpl.isDefault);
+  updatePdfSummary();
+  renderStickerLivePreview();
+}
+
+function handleNewStickerTemplate() {
+  currentTemplateId = null;
+  document.getElementById('tpl-name').value = 'Novo Modelo de Etiqueta';
+  document.getElementById('tpl-html').value = `<div class="sticker custom">
+  <div class="qr-box">{{QR_SVG}}</div>
+  <div class="text">
+    <div class="brand">{{PROJECT_NAME}}</div>
+    <div class="title">{{TITLE}}</div>
+    <div class="url">{{SHORT_URL}}</div>
+  </div>
+</div>`;
+  document.getElementById('tpl-css').value = `.sticker.custom {
+  width: 100%;
+  height: 100%;
+  background: #ffffff;
+  color: #1a1a1a;
+  border: 0.4mm solid #1a1a1a;
+  padding: 2.5mm;
+  display: flex;
+  align-items: center;
+  gap: 2.5mm;
+  font-family: 'Plus Jakarta Sans', sans-serif;
+}
+.sticker.custom .qr-box { width: 22mm; height: 22mm; flex-shrink: 0; }
+.sticker.custom .text { flex: 1; min-width: 0; }
+.sticker.custom .brand { font-size: 6pt; font-weight: 700; text-transform: uppercase; }
+.sticker.custom .title { font-size: 8pt; font-weight: 700; margin: 1mm 0; }
+.sticker.custom .title:empty { display: none; }
+.sticker.custom .url { font-size: 5.2pt; word-break: break-all; color: #555; }`;
+  document.getElementById('btn-tpl-delete').disabled = true;
+  renderStickerLivePreview();
+}
+
+async function handleSaveStickerTemplate(asCopy = false) {
+  const name = document.getElementById('tpl-name').value.trim();
+  const html = document.getElementById('tpl-html').value;
+  const css = document.getElementById('tpl-css').value;
+  const widthMm = Number(document.getElementById('pdf-html-width').value) || 55;
+  const heightMm = Number(document.getElementById('pdf-html-height').value) || 0;
+
+  if (!name) {
+    showToast('Informe um nome para o modelo.', 'error');
+    return;
+  }
+  if (!html.trim()) {
+    showToast('O HTML da etiqueta não pode ficar vazio.', 'error');
+    return;
+  }
+
+  const isExistingDbDoc =
+    !asCopy && currentTemplateId && allDbTemplates.some((t) => t.id === currentTemplateId);
+
+  const slug =
+    normalizeTextToken(name)
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 28) || 'modelo';
+  const docId = isExistingDbDoc ? currentTemplateId : `${slug}_${Date.now().toString(36)}`;
+
+  try {
+    await setDoc(
+      doc(db, 'sticker_templates', docId),
+      {
+        name,
+        html,
+        css,
+        widthMm,
+        heightMm,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    currentTemplateId = docId;
+    showToast(isExistingDbDoc ? 'Modelo atualizado no Firestore!' : 'Novo modelo salvo no Firestore!', 'success');
+    await refreshAllAdminData();
+    loadTemplateIntoEditor(docId);
+  } catch (err) {
+    console.error(err);
+    showToast('Erro ao salvar modelo. Verifique se publicou as firestore.rules.', 'error');
+  }
+}
+
+async function handleDeleteStickerTemplate() {
+  if (!currentTemplateId || !allDbTemplates.some((t) => t.id === currentTemplateId)) {
+    showToast('Modelos base não podem ser excluídos.', 'error');
+    return;
+  }
+  if (!confirm('Excluir este modelo de etiqueta do Firestore?')) return;
+
+  try {
+    await deleteDoc(doc(db, 'sticker_templates', currentTemplateId));
+    showToast('Modelo excluído.', 'success');
+    currentTemplateId = null;
+    await refreshAllAdminData();
+    const first = getAllAvailableTemplates()[0];
+    if (first) loadTemplateIntoEditor(first.id);
+  } catch (err) {
+    console.error(err);
+    showToast('Erro ao excluir modelo.', 'error');
+  }
+}
+
+function renderStickerHtmlForPoem(htmlTemplate, poem, baseUrl, qrCache = null) {
+  const code = poem.code || poem.id || '';
+  const fullUrl = buildPoemQrUrl(baseUrl, code);
+  const shortUrl = fullUrl.replace(/^https?:\/\//i, '');
+
+  let qrSvg = '';
+  if (qrCache && qrCache.has(code)) {
+    qrSvg = qrCache.get(code);
+  } else {
+    try {
+      qrSvg = generateQrSvgString(fullUrl);
+    } catch (e) {
+      qrSvg = '<div style="width:100%;height:100%;border:1px solid #111;display:flex;align-items:center;justify-content:center;font-size:8px;">QR</div>';
+    }
+    if (qrCache) qrCache.set(code, qrSvg);
+  }
+
+  const tokens = {
+    QR_SVG: qrSvg,
+    CODE: escapeHtml(code),
+    TITLE: escapeHtml(poem.title || ''),
+    AUTHOR: escapeHtml(poem.author || 'Anônimo'),
+    YEAR: escapeHtml(poem.year || ''),
+    NOTES: escapeHtml(poem.notes || ''),
+    URL: escapeHtml(fullUrl),
+    SHORT_URL: escapeHtml(shortUrl),
+    PROJECT_NAME: escapeHtml(SITE_CONFIG.projectName || 'Poemas de Rua'),
+  };
+
+  return String(htmlTemplate || '').replace(/\{\{([A-Z0-9_]+)\}\}/g, (_, k) =>
+    Object.prototype.hasOwnProperty.call(tokens, k) ? tokens[k] : ''
+  );
+}
+
+function renderStickerLivePreview() {
+  const frame = document.getElementById('tpl-live-preview');
+  if (!frame) return;
+
+  const htmlTpl = document.getElementById('tpl-html').value;
+  const cssTpl = document.getElementById('tpl-css').value;
+  const baseUrl = document.getElementById('pdf-base-url').value.trim();
+  const widthMm = Math.max(20, Math.min(195, Number(document.getElementById('pdf-html-width').value) || 55));
+  const heightMm = Math.max(0, Math.min(260, Number(document.getElementById('pdf-html-height').value) || 0));
+  const showCut = document.getElementById('pdf-cut-lines').checked;
+
+  let samplePoem = allPoems.find((p) => pdfSelectionState.get(p.code)?.selected) || allPoems[0];
+  if (!samplePoem) {
+    samplePoem = {
+      code: 'fn7mwv',
+      title: 'Vento na Esquina',
+      author: 'Clarice Urbana',
+      year: '2025',
+      notes: 'Praça da República',
+    };
+  }
+
+  const renderedInner = renderStickerHtmlForPoem(htmlTpl, samplePoem, baseUrl);
+  frame.srcdoc = `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@500;700&family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,400;1,600&family=Courier+Prime:ital,wght@0,400;0,700;1,400&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 10px;
+      min-height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: radial-gradient(rgba(120,120,120,0.22) 1px, transparent 0) 0 0 / 12px 12px #ece8df;
+    }
+    .sticker-slot {
+      width: ${widthMm}mm;
+      ${heightMm > 0 ? `height: ${heightMm}mm;` : ''}
+      overflow: hidden;
+      background: #fff;
+      box-shadow: 0 4px 14px rgba(0,0,0,0.12);
+      ${showCut ? 'outline: 0.25mm dashed #888;' : ''}
+    }
+    ${cssTpl}
+  </style>
+</head>
+<body>
+  <div class="sticker-slot">${renderedInner}</div>
+</body>
+</html>`;
+}
+
 function getPdfOptionsFromUi() {
   return {
     baseUrl: document.getElementById('pdf-base-url').value.trim(),
@@ -1450,7 +2238,29 @@ function updatePdfSummary() {
     const st = pdfSelectionState.get(p.code);
     if (st && st.selected) totalStickers += Math.max(0, Number(st.copies) || 0);
   }
+
+  const mode = document.getElementById('pdf-render-mode').value;
   const opts = getPdfOptionsFromUi();
+
+  if (mode === 'html') {
+    const paper = PAPER_FORMATS[opts.paperSize] || PAPER_FORMATS.a4;
+    const wMm = Math.max(20, Math.min(195, Number(document.getElementById('pdf-html-width').value) || 55));
+    const hMmRaw = Math.max(0, Math.min(260, Number(document.getElementById('pdf-html-height').value) || 0));
+    const hMm = hMmRaw > 0 ? hMmRaw : 35;
+    const gapMm = Math.max(0, Math.min(20, Number(document.getElementById('pdf-html-gap').value) || 4));
+    const usableW = paper.widthMm - opts.marginMm * 2;
+    const usableH = paper.heightMm - opts.marginMm * 2;
+    const cols = Math.max(1, Math.floor((usableW + gapMm) / (wMm + gapMm)));
+    const rows = Math.max(1, Math.floor((usableH + gapMm) / (hMm + gapMm)));
+    const perPage = cols * rows;
+    const pages = totalStickers > 0 ? Math.ceil(totalStickers / perPage) : 0;
+    const hLabel = hMmRaw > 0 ? `${hMmRaw} mm` : 'auto';
+
+    document.getElementById('pdf-layout-summary').textContent =
+      `Etiqueta HTML ${wMm} × ${hLabel} • ~${cols} colunas × ${rows} linhas (~${perPage}/folha) • Total: ${totalStickers} etiquetas (~${pages} página(s)).`;
+    return;
+  }
+
   const layout = calculatePdfLayout(opts, totalStickers);
   const cmStr = (layout.qrSizeMm / 10).toFixed(1).replace('.', ',');
   document.getElementById('pdf-layout-summary').textContent =
@@ -1489,6 +2299,7 @@ function renderPdfPoemList() {
       const cur = pdfSelectionState.get(chk.dataset.code) || { copies: 1 };
       pdfSelectionState.set(chk.dataset.code, { selected: chk.checked, copies: cur.copies || 1 });
       updatePdfSummary();
+      renderStickerLivePreview();
     });
   });
 
@@ -1502,9 +2313,144 @@ function renderPdfPoemList() {
   });
 
   updatePdfSummary();
+  renderStickerLivePreview();
 }
 
-async function handleGeneratePdf() {
+function openHtmlStickersPrintWindow(items) {
+  const expanded = [];
+  for (const it of items) {
+    const qty = Math.max(0, Math.min(500, parseInt(it.copies, 10) || 0));
+    for (let i = 0; i < qty; i++) expanded.push(it.poem);
+  }
+  if (expanded.length === 0) {
+    throw new Error('Selecione pelo menos 1 poema.');
+  }
+
+  const baseUrl = document.getElementById('pdf-base-url').value.trim();
+  const paperSize = document.getElementById('pdf-paper').value === 'letter' ? 'letter' : 'A4';
+  const marginMm = Math.max(4, Math.min(25, Number(document.getElementById('pdf-margin').value) || 10));
+  const widthMm = Math.max(20, Math.min(195, Number(document.getElementById('pdf-html-width').value) || 55));
+  const heightMm = Math.max(0, Math.min(260, Number(document.getElementById('pdf-html-height').value) || 0));
+  const gapMm = Math.max(0, Math.min(20, Number(document.getElementById('pdf-html-gap').value) || 4));
+  const showCutLines = document.getElementById('pdf-cut-lines').checked;
+  const htmlTpl = document.getElementById('tpl-html').value;
+  const cssTpl = document.getElementById('tpl-css').value;
+
+  const qrCache = new Map();
+  const slotsHtml = expanded
+    .map((poem) => `<div class="sticker-slot">${renderStickerHtmlForPoem(htmlTpl, poem, baseUrl, qrCache)}</div>`)
+    .join('\n');
+
+  const win = window.open('', '_blank');
+  if (!win) {
+    throw new Error('Pop-up bloqueado pelo navegador. Permita pop-ups para imprimir ou salvar PDF.');
+  }
+
+  win.document.open();
+  win.document.write(`<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <title>Etiquetas QR — ${escapeHtml(SITE_CONFIG.projectName || 'Poemas de Rua')}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@500;700&family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,400;1,600&family=Courier+Prime:ital,wght@0,400;0,700;1,400&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    @page {
+      size: ${paperSize} portrait;
+      margin: ${marginMm}mm;
+    }
+    * {
+      box-sizing: border-box;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    body {
+      margin: 0;
+      padding: 12px;
+      background: #ece8df;
+      font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+    }
+    .print-toolbar {
+      position: sticky;
+      top: 8px;
+      z-index: 10;
+      margin: 0 auto 14px;
+      max-width: 780px;
+      padding: 10px 14px;
+      border-radius: 10px;
+      background: #261e16;
+      color: #fffaf3;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 13px;
+    }
+    .print-toolbar button {
+      padding: 7px 14px;
+      border: none;
+      border-radius: 999px;
+      background: #d6a16b;
+      color: #1f1912;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .print-sheet {
+      display: flex;
+      flex-wrap: wrap;
+      gap: ${gapMm}mm;
+      align-content: flex-start;
+      background: #fff;
+      padding: 6mm;
+      box-shadow: 0 6px 24px rgba(0,0,0,0.12);
+    }
+    .sticker-slot {
+      width: ${widthMm}mm;
+      ${heightMm > 0 ? `height: ${heightMm}mm;` : ''}
+      overflow: hidden;
+      break-inside: avoid;
+      page-break-inside: avoid;
+      ${showCutLines ? 'outline: 0.25mm dashed #9e9e9e;' : ''}
+    }
+    @media print {
+      .no-print { display: none !important; }
+      body { background: #fff; padding: 0; }
+      .print-sheet { padding: 0; box-shadow: none; background: transparent; }
+    }
+    ${cssTpl}
+  </style>
+</head>
+<body>
+  <div class="print-toolbar no-print">
+    <span><strong>${expanded.length} etiquetas prontas.</strong> Na janela de impressão, escolha "Salvar como PDF" e habilite "Gráficos de segundo plano".</span>
+    <button type="button" onclick="window.print()">Imprimir / Salvar PDF</button>
+  </div>
+  <main class="print-sheet">
+    ${slotsHtml}
+  </main>
+</body>
+</html>`);
+  win.document.close();
+  win.focus();
+
+  const triggerPrint = () => {
+    setTimeout(() => {
+      try {
+        win.print();
+      } catch (e) {}
+    }, 350);
+  };
+  if (win.document.fonts && win.document.fonts.ready) {
+    win.document.fonts.ready.then(triggerPrint).catch(triggerPrint);
+  } else {
+    triggerPrint();
+  }
+
+  return expanded.length;
+}
+
+async function handleGeneratePdfOrPrint() {
   const items = [];
   for (const p of allPoems) {
     const st = pdfSelectionState.get(p.code);
@@ -1514,17 +2460,23 @@ async function handleGeneratePdf() {
   }
 
   if (items.length === 0) {
-    showToast('Selecione pelo menos 1 poema para gerar o PDF.', 'error');
+    showToast('Selecione pelo menos 1 poema.', 'error');
     return;
   }
 
   const btn = document.getElementById('btn-generate-pdf');
+  const mode = document.getElementById('pdf-render-mode').value;
   btn.disabled = true;
 
   try {
-    const opts = getPdfOptionsFromUi();
-    const res = generateQrStickersPdf(items, opts);
-    showToast(`PDF gerado: ${res.totalStickers} adesivos em ${res.pages} página(s)!`, 'success');
+    if (mode === 'html') {
+      const totalPrinted = openHtmlStickersPrintWindow(items);
+      showToast(`Folha de impressão aberta (${totalPrinted} etiquetas)!`, 'success');
+    } else {
+      const opts = getPdfOptionsFromUi();
+      const res = generateQrStickersPdf(items, opts);
+      showToast(`PDF gerado: ${res.totalStickers} adesivos em ${res.pages} página(s)!`, 'success');
+    }
 
     if (document.getElementById('pdf-mark-printed').checked) {
       const batch = writeBatch(db);
@@ -1536,14 +2488,14 @@ async function handleGeneratePdf() {
     }
   } catch (err) {
     console.error(err);
-    showToast(err.message || 'Erro ao gerar PDF.', 'error');
+    showToast(err.message || 'Erro ao gerar saída para impressão.', 'error');
   } finally {
     btn.disabled = false;
   }
 }
 
 // ============================================================================
-// ABA 4: MODERAÇÃO & ESTATÍSTICAS
+// ABA 4: MODERAÇÃO, ESTATÍSTICAS ORDENÁVEIS & LISTA COMPLETA DE USUÁRIOS
 // ============================================================================
 function shadowReasonLabel(reason) {
   const map = {
@@ -1565,6 +2517,7 @@ function renderModerationAndStats() {
   document.getElementById('adm-kpi-grid').innerHTML = `
     <div class="kpi-card"><div class="kpi-value">${allPoems.length}</div><div class="kpi-label">Poemas cadastrados</div></div>
     <div class="kpi-card"><div class="kpi-value">${totalViews}</div><div class="kpi-label">Leituras / Scans totais</div></div>
+    <div class="kpi-card"><div class="kpi-value">${allReaders.length}</div><div class="kpi-label">Leitores registrados</div></div>
     <div class="kpi-card"><div class="kpi-value">${allComments.length}</div><div class="kpi-label">Comentários totais</div></div>
     <div class="kpi-card"><div class="kpi-value">${pendingReports.length}</div><div class="kpi-label">Denúncias pendentes</div></div>
     <div class="kpi-card"><div class="kpi-value">${shadowComments.length}</div><div class="kpi-label">Comentários em shadowban</div></div>
@@ -1625,28 +2578,7 @@ function renderModerationAndStats() {
       .join('');
   }
 
-  // Estatísticas por poema
-  const commentsByPoem = new Map();
-  for (const c of allComments) {
-    commentsByPoem.set(c.poemId, (commentsByPoem.get(c.poemId) || 0) + 1);
-  }
-  const sortedByViews = [...allPoems].sort((a, b) => (Number(b.views) || 0) - (Number(a.views) || 0));
-  document.getElementById('adm-stats-tbody').innerHTML = sortedByViews
-    .slice(0, 30)
-    .map((p) => {
-      const label = p.title || (p.body || '').split('\n')[0].slice(0, 28) + '…';
-      return `
-        <tr>
-          <td><code>${escapeHtml(p.code)}</code></td>
-          <td><strong>${escapeHtml(label)}</strong><br/><span class="muted-small">${escapeHtml(p.author || 'Anônimo')}</span></td>
-          <td><strong>${Number(p.views) || 0}</strong></td>
-          <td>${commentsByPoem.get(p.code) || 0}</td>
-        </tr>
-      `;
-    })
-    .join('');
-
-  // Usuários com shadowban
+  // Usuários com shadowban (resumo rápido)
   const shadowUsersEl = document.getElementById('adm-shadow-users-list');
   if (shadowUsers.length === 0) {
     shadowUsersEl.innerHTML = '<p class="muted-small">Nenhum usuário em shadowban.</p>';
@@ -1666,7 +2598,198 @@ function renderModerationAndStats() {
       .join('');
   }
 
+  renderStatsTable();
+  renderReadersTable();
   bindModerationActions();
+}
+
+function renderStatsTable() {
+  const commentsByPoem = new Map();
+  for (const c of allComments) {
+    commentsByPoem.set(c.poemId, (commentsByPoem.get(c.poemId) || 0) + 1);
+  }
+
+  const { key, dir } = tableSortState.stats;
+  const mult = dir === 'asc' ? 1 : -1;
+  const sorted = [...allPoems].sort((a, b) => {
+    if (key === 'code') {
+      return mult * String(a.code || '').localeCompare(String(b.code || ''), 'pt-BR');
+    }
+    if (key === 'title') {
+      const ta = `${a.title || (a.body || '').split('\n')[0]} ${a.author || ''}`;
+      const tb = `${b.title || (b.body || '').split('\n')[0]} ${b.author || ''}`;
+      return mult * ta.localeCompare(tb, 'pt-BR', { sensitivity: 'base' });
+    }
+    if (key === 'comments') {
+      return mult * ((commentsByPoem.get(a.code) || 0) - (commentsByPoem.get(b.code) || 0));
+    }
+    return mult * ((Number(a.views) || 0) - (Number(b.views) || 0));
+  });
+
+  updateSortIndicators('#adm-stats-table', tableSortState.stats);
+
+  const tbody = document.getElementById('adm-stats-tbody');
+  if (sorted.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="4" class="muted-small">Nenhum poema cadastrado.</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = sorted
+    .map((p) => {
+      const label = p.title || (p.body || '').split('\n')[0].slice(0, 28) + '…';
+      return `
+        <tr>
+          <td><code>${escapeHtml(p.code)}</code></td>
+          <td><strong>${escapeHtml(label)}</strong><br/><span class="muted-small">${escapeHtml(p.author || 'Anônimo')}</span></td>
+          <td><strong>${Number(p.views) || 0}</strong></td>
+          <td>${commentsByPoem.get(p.code) || 0}</td>
+        </tr>
+      `;
+    })
+    .join('');
+}
+
+function renderReadersTable() {
+  const tbody = document.getElementById('adm-readers-tbody');
+  const countEl = document.getElementById('adm-readers-count');
+  const search = normalizeTextToken(document.getElementById('adm-readers-search').value);
+
+  const filtered = allReaders.filter((u) => {
+    if (!search) return true;
+    const hay = normalizeTextToken(`${u.displayName || ''} ${u.usernameKey || ''}`);
+    return hay.includes(search);
+  });
+
+  const { key, dir } = tableSortState.readers;
+  const mult = dir === 'asc' ? 1 : -1;
+  const sorted = [...filtered].sort((a, b) => {
+    if (key === 'name') {
+      return mult * String(a.displayName || a.usernameKey || '').localeCompare(
+        String(b.displayName || b.usernameKey || ''),
+        'pt-BR',
+        { sensitivity: 'base' }
+      );
+    }
+    if (key === 'shadow') {
+      return mult * ((a.shadowbanned ? 1 : 0) - (b.shadowbanned ? 1 : 0));
+    }
+    if (key === 'ignoreViews') {
+      return mult * ((a.ignoreViews ? 1 : 0) - (b.ignoreViews ? 1 : 0));
+    }
+    const fa = Array.isArray(a.foundPoems) ? a.foundPoems.length : 0;
+    const fb = Array.isArray(b.foundPoems) ? b.foundPoems.length : 0;
+    return mult * (fa - fb);
+  });
+
+  updateSortIndicators('#adm-readers-table', tableSortState.readers);
+  countEl.textContent = String(allReaders.length);
+  syncIgnoreBrowserButtonsUI();
+
+  if (sorted.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="5" class="muted-small">Nenhum leitor encontrado.</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = sorted
+    .map((u) => {
+      const ukey = u.usernameKey || u.id;
+      const foundCount = Array.isArray(u.foundPoems) ? u.foundPoems.length : 0;
+      const isShadow = u.shadowbanned === true;
+      const isIgnore = u.ignoreViews === true;
+
+      const shadowBadge = isShadow
+        ? '<span class="badge-pill badge-warn">Shadowban</span>'
+        : '<span class="badge-pill badge-muted">Normal</span>';
+
+      const viewsBadge = isIgnore
+        ? '<span class="badge-pill badge-warn">Views bloqueadas (Teste)</span>'
+        : '<span class="badge-pill badge-ok">Contando views</span>';
+
+      const ignoreBtnLabel = isIgnore
+        ? 'Views bloqueadas (Teste) — Reativar'
+        : 'Ignorar views deste usuário';
+
+      return `
+        <tr>
+          <td>
+            <strong>${escapeHtml(u.displayName || ukey)}</strong><br/>
+            <code>@${escapeHtml(ukey)}</code>
+          </td>
+          <td><strong>${foundCount}</strong></td>
+          <td>${shadowBadge}</td>
+          <td>${viewsBadge}</td>
+          <td>
+            <div class="inline-row">
+              <button
+                type="button"
+                class="btn-secondary btn-sm rdr-toggle-ignore ${isIgnore ? 'btn-ignore-active' : ''}"
+                data-ukey="${escapeHtml(ukey)}"
+              >${ignoreBtnLabel}</button>
+              <button
+                type="button"
+                class="btn-ghost btn-sm rdr-toggle-shadow ${isShadow ? '' : 'danger-text'}"
+                data-ukey="${escapeHtml(ukey)}"
+              >${isShadow ? 'Remover shadowban' : 'Shadowban'}</button>
+            </div>
+          </td>
+        </tr>
+      `;
+    })
+    .join('');
+
+  tbody.querySelectorAll('.rdr-toggle-ignore').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const ukey = btn.dataset.ukey;
+      const userObj = allReaders.find((r) => (r.usernameKey || r.id) === ukey);
+      if (!userObj) return;
+      const nextVal = !(userObj.ignoreViews === true);
+      btn.disabled = true;
+      try {
+        await updateDoc(doc(db, 'readers', ukey), { ignoreViews: nextVal });
+        userObj.ignoreViews = nextVal;
+        showToast(
+          nextVal
+            ? `Views de @${ukey} serão ignoradas (modo teste).`
+            : `Views de @${ukey} voltaram a ser contadas.`,
+          'success'
+        );
+        renderReadersTable();
+      } catch (err) {
+        console.error(err);
+        showToast('Erro ao atualizar bloqueio de views do usuário.', 'error');
+        btn.disabled = false;
+      }
+    });
+  });
+
+  tbody.querySelectorAll('.rdr-toggle-shadow').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const ukey = btn.dataset.ukey;
+      const userObj = allReaders.find((r) => (r.usernameKey || r.id) === ukey);
+      if (!userObj) return;
+      const nextVal = !(userObj.shadowbanned === true);
+      if (nextVal && !confirm(`Aplicar shadowban silencioso em @${ukey}?`)) return;
+      btn.disabled = true;
+      try {
+        await updateDoc(doc(db, 'readers', ukey), { shadowbanned: nextVal });
+        if (nextVal) {
+          const userComments = allComments.filter((c) => c.usernameKey === ukey && !c.shadowbanned);
+          for (const c of userComments) {
+            await updateDoc(doc(db, 'comments', c.id), {
+              shadowbanned: true,
+              shadowbanReason: 'user_shadowbanned',
+            });
+          }
+        }
+        showToast(nextVal ? `Shadowban aplicado a @${ukey}.` : `Shadowban removido de @${ukey}.`, 'success');
+        await refreshAllAdminData();
+      } catch (err) {
+        console.error(err);
+        showToast('Erro ao alterar shadowban do usuário.', 'error');
+        btn.disabled = false;
+      }
+    });
+  });
 }
 
 function bindModerationActions() {

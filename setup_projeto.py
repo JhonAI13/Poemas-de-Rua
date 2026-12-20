@@ -1,4 +1,4 @@
-# === INICIO PARTE 1 ===
+# === INICIO ETAPA 1 DE 3 ===
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
@@ -220,9 +220,7 @@ service cloud.firestore {
 
     // =========================================================================
     // LEITORES (Sem senha: nome único + deviceToken + hash do PIN de 4 dígitos)
-    // - get público para checar disponibilidade, status shadowban e validar PIN
-    // - list exclusivo do admin
-    // - visitante nunca pode alterar o próprio campo 'shadowbanned'
+    // - visitante nunca pode alterar 'shadowbanned' nem 'ignoreViews'
     // =========================================================================
     match /readers/{usernameKey} {
       allow get: if true;
@@ -242,12 +240,14 @@ service cloud.firestore {
         && request.resource.data.authorizedTokens.size() == 1
         && request.resource.data.foundPoems is list
         && request.resource.data.foundPoems.size() <= 500
-        && request.resource.data.shadowbanned == false;
+        && request.resource.data.shadowbanned == false
+        && request.resource.data.get('ignoreViews', false) == false;
 
       allow update: if isAdmin() || (
         request.resource.data.usernameKey == resource.data.usernameKey
         && request.resource.data.pinHash == resource.data.pinHash
         && request.resource.data.shadowbanned == resource.data.shadowbanned
+        && request.resource.data.get('ignoreViews', false) == resource.data.get('ignoreViews', false)
         && request.resource.data.displayName is string
         && request.resource.data.displayName.size() >= 2
         && request.resource.data.displayName.size() <= 30
@@ -267,9 +267,6 @@ service cloud.firestore {
 
     // =========================================================================
     // COMENTÁRIOS
-    // - leitura pública (shadowbanned fica oculto na camada da interface para terceiros)
-    // - criação exige perfil de leitor válido e deviceToken autorizado
-    // - edição (liberar/shadowban) e exclusão exclusivos do admin
     // =========================================================================
     match /comments/{commentId} {
       allow read: if true;
@@ -289,8 +286,6 @@ service cloud.firestore {
 
     // =========================================================================
     // DENÚNCIAS (!)
-    // - qualquer leitor pode enviar uma denúncia
-    // - leitura, resolução e exclusão exclusivos do admin
     // =========================================================================
     match /reports/{reportId} {
       allow read: if isAdmin();
@@ -305,6 +300,13 @@ service cloud.firestore {
         && request.resource.data.status == 'pending';
       allow update, delete: if isAdmin();
     }
+
+    // =========================================================================
+    // MODELOS DE ETIQUETA HTML/CSS PARA QR CODES
+    // =========================================================================
+    match /sticker_templates/{templateId} {
+      allow read, write: if isAdmin();
+    }
   }
 }
 """
@@ -312,7 +314,6 @@ service cloud.firestore {
 
 
 STATIC_FILES = {}
-# === FIM PARTE 1 ===
 
 
 STATIC_FILES["index.html"] = r"""<!DOCTYPE html>
@@ -684,11 +685,8 @@ STATIC_FILES["index.html"] = r"""<!DOCTYPE html>
 </body>
 </html>
 """
-# === FIM PARTE 2 ===
 
-### Código da PARTE 3 de 8
 
-# === INICIO PARTE 3 ===
 STATIC_FILES["styles.css"] = r"""/* ============================================================================
    POEMAS URBANOS VIA QR CODE — ESTILOS MOBILE-FIRST
    Tema claro (papel de livro quente) + Tema noturno (carvão literário suave)
@@ -2085,584 +2083,75 @@ button {
     padding: 1.35rem 1.1rem 1.55rem;
   }
 }
-"""
-# === FIM PARTE 3 ===
-### Código da PARTE 4 de 8
 
-# === INICIO PARTE 4 ===
-STATIC_FILES["art_engine.js"] = r"""// Motor de Arte Procedural SVG e Gerador de Card 9:16 para Stories
+/* ============================================================================
+   ORDENAÇÃO DE TABELAS, EDITOR DE ETIQUETAS HTML E BLOQUEIO DE VIEWS
+   ============================================================================ */
 
-export const FONT_OPTIONS = [
-  { id: 'serif', label: 'Serifada clássica', css: "'Cormorant Garamond', Georgia, serif" },
-  { id: 'typewriter', label: 'Máquina de escrever', css: "'Courier Prime', 'Courier New', monospace" },
-  { id: 'modern', label: 'Moderna limpa', css: "'Plus Jakarta Sans', system-ui, sans-serif" },
-  { id: 'handwritten', label: 'Manuscrita elegante', css: "'Caveat', cursive" },
-];
-
-export const DEFAULT_STYLE = {
-  customColors: false,
-  poemColor: '#2A231B',
-  authorColor: '#6E6254',
-  cardBg: '#FFFDF7',
-  accentColor: '#8C5A3C',
-  fontFamily: 'serif',
-};
-
-export function getFontCss(fontId) {
-  const found = FONT_OPTIONS.find((f) => f.id === fontId);
-  return found ? found.css : FONT_OPTIONS[0].css;
+th.sortable {
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+  transition: color 0.15s ease, background-color 0.15s ease;
 }
 
-export function normalizeTextToken(str) {
-  return String(str || '')
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .trim();
+th.sortable:hover {
+  color: var(--text-main);
+  background-color: var(--accent-soft);
 }
 
-// PRNG determinístico (Mulberry32) para gerar variações reproduzíveis via seed
-function mulberry32(seedInput) {
-  let a = (Number(seedInput) || 1) >>> 0;
-  if (a === 0) a = 1337;
-  return function () {
-    a |= 0;
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+th.sortable.sort-active {
+  color: var(--accent);
 }
 
-function randRange(rng, min, max) {
-  return min + rng() * (max - min);
+.sort-ind {
+  display: inline-block;
+  margin-left: 0.25rem;
+  font-size: 0.72rem;
+  opacity: 0.55;
 }
 
-function fmt(num) {
-  return Number(num).toFixed(2);
+th.sortable.sort-active .sort-ind {
+  opacity: 1;
 }
 
-const THEME_KEYWORDS = {
-  butterfly: ['borboleta', 'borboletas', 'asas', 'asa', 'voo', 'voar', 'metamorfose', 'casulo', 'mariposa', 'butterfly'],
-  love: ['amor', 'coracao', 'coracoes', 'paixao', 'afeto', 'beijo', 'saudade', 'abraco', 'romance', 'amar', 'love', 'heart'],
-  night: ['noite', 'lua', 'luar', 'estrelas', 'estrela', 'ceu', 'universo', 'cosmos', 'sonho', 'sonhos', 'madrugada', 'escuro', 'night', 'moon', 'stars'],
-  sea: ['mar', 'agua', 'oceano', 'rio', 'chuva', 'onda', 'ondas', 'lagrima', 'lagrimas', 'barco', 'navio', 'mare', 'sea', 'water', 'rain'],
-  flower: ['flor', 'flores', 'natureza', 'arvore', 'arvores', 'folha', 'folhas', 'jardim', 'rosa', 'raiz', 'primavera', 'vento', 'semente', 'flower', 'nature'],
-  time: ['tempo', 'relogio', 'hora', 'horas', 'memoria', 'memorias', 'passado', 'futuro', 'ampulheta', 'instante', 'eternidade', 'time', 'clock'],
-  city: ['cidade', 'rua', 'ruas', 'urbano', 'urbana', 'predio', 'predios', 'poste', 'esquina', 'asfalto', 'janela', 'trem', 'metro', 'city', 'street'],
-};
-
-function detectThemes(tagsInput) {
-  const list = Array.isArray(tagsInput)
-    ? tagsInput
-    : String(tagsInput || '').split(/[,;|]+/);
-
-  const normalizedTags = list.map(normalizeTextToken).filter(Boolean);
-  const scores = {};
-
-  for (const tag of normalizedTags) {
-    for (const [theme, words] of Object.entries(THEME_KEYWORDS)) {
-      for (const word of words) {
-        if (tag === word || tag.includes(word) || word.includes(tag)) {
-          scores[theme] = (scores[theme] || 0) + (tag === word ? 2 : 1);
-        }
-      }
-    }
-  }
-
-  return Object.entries(scores)
-    .sort((a, b) => b[1] - a[1])
-    .map((entry) => entry[0]);
+.tpl-editor-box {
+  padding: 0.9rem;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border);
 }
 
-function drawParticles(rng, color, count, xMin, xMax, yMin, yMax) {
-  let out = '';
-  for (let i = 0; i < count; i++) {
-    const cx = randRange(rng, xMin, xMax);
-    const cy = randRange(rng, yMin, yMax);
-    const r = randRange(rng, 0.9, 2.6);
-    const op = randRange(rng, 0.2, 0.65);
-    out += `<circle cx="${fmt(cx)}" cy="${fmt(cy)}" r="${fmt(r)}" fill="${color}" opacity="${fmt(op)}" />`;
-  }
-  return out;
+.code-textarea {
+  font-family: var(--font-typewriter);
+  font-size: 0.82rem;
+  line-height: 1.45;
 }
 
-function renderButterfly(rng, primary, secondary) {
-  const cx = 200 + randRange(rng, -10, 10);
-  const cy = 102 + randRange(rng, -6, 6);
-  const span = randRange(rng, 58, 76);
-  const upperH = randRange(rng, 44, 58);
-  const lowerH = randRange(rng, 32, 44);
-  const tilt = randRange(rng, -8, 8);
-
-  const buildWingSide = (dir) => {
-    const sx = dir;
-    const ux1 = cx + sx * span * 0.45;
-    const uy1 = cy - upperH * 1.15;
-    const ux2 = cx + sx * span * 1.08;
-    const uy2 = cy - upperH * 0.65;
-    const uxEnd = cx + sx * span * 0.72;
-    const uyEnd = cy + 6;
-
-    const lx1 = cx + sx * span * 0.78;
-    const ly1 = cy + 12;
-    const lx2 = cx + sx * span * 0.64;
-    const ly2 = cy + lowerH * 1.12;
-    const lxEnd = cx + sx * 6;
-    const lyEnd = cy + lowerH * 0.45;
-
-    const veinX = cx + sx * span * 0.56;
-    const veinY = cy - upperH * 0.42;
-
-    return `
-      <path d="M ${fmt(cx)} ${fmt(cy - 6)} C ${fmt(ux1)} ${fmt(uy1)}, ${fmt(ux2)} ${fmt(uy2)}, ${fmt(uxEnd)} ${fmt(uyEnd)} Q ${fmt(cx + sx * span * 0.3)} ${fmt(cy + 10)} ${fmt(cx)} ${fmt(cy + 2)} Z"
-            fill="${primary}" fill-opacity="0.14" stroke="${primary}" stroke-width="1.6" />
-      <path d="M ${fmt(cx)} ${fmt(cy + 4)} C ${fmt(lx1)} ${fmt(ly1)}, ${fmt(lx2)} ${fmt(ly2)}, ${fmt(lxEnd)} ${fmt(lyEnd)} Z"
-            fill="${secondary}" fill-opacity="0.12" stroke="${primary}" stroke-width="1.4" />
-      <path d="M ${fmt(cx)} ${fmt(cy - 2)} Q ${fmt(cx + sx * span * 0.3)} ${fmt(cy - upperH * 0.35)} ${fmt(veinX)} ${fmt(veinY)}"
-            fill="none" stroke="${secondary}" stroke-width="1" opacity="0.65" />
-      <circle cx="${fmt(cx + sx * span * 0.62)}" cy="${fmt(cy - upperH * 0.34)}" r="${fmt(randRange(rng, 2.5, 4.5))}"
-              fill="none" stroke="${primary}" stroke-width="1.1" opacity="0.7" />
-    `;
-  };
-
-  const antSpread = randRange(rng, 14, 24);
-  return `
-    <g transform="rotate(${fmt(tilt)} ${fmt(cx)} ${fmt(cy)})">
-      <path d="M ${fmt(cx - 110)} ${fmt(cy + 36)} Q ${fmt(cx - 45)} ${fmt(cy + 48)} ${fmt(cx)} ${fmt(cy + 22)}"
-            fill="none" stroke="${secondary}" stroke-width="1" stroke-dasharray="3 4" opacity="0.55" />
-      ${buildWingSide(-1)}
-      ${buildWingSide(1)}
-      <line x1="${fmt(cx)}" y1="${fmt(cy - 18)}" x2="${fmt(cx)}" y2="${fmt(cy + 24)}"
-            stroke="${primary}" stroke-width="2.2" stroke-linecap="round" />
-      <path d="M ${fmt(cx)} ${fmt(cy - 18)} Q ${fmt(cx - antSpread * 0.5)} ${fmt(cy - 38)} ${fmt(cx - antSpread)} ${fmt(cy - 40)}"
-            fill="none" stroke="${primary}" stroke-width="1.2" stroke-linecap="round" />
-      <path d="M ${fmt(cx)} ${fmt(cy - 18)} Q ${fmt(cx + antSpread * 0.5)} ${fmt(cy - 38)} ${fmt(cx + antSpread)} ${fmt(cy - 40)}"
-            fill="none" stroke="${primary}" stroke-width="1.2" stroke-linecap="round" />
-      <circle cx="${fmt(cx - antSpread)}" cy="${fmt(cy - 40)}" r="1.8" fill="${primary}" />
-      <circle cx="${fmt(cx + antSpread)}" cy="${fmt(cy - 40)}" r="1.8" fill="${primary}" />
-    </g>
-    ${drawParticles(rng, secondary, 10, 45, 355, 22, 178)}
-  `;
+.tpl-preview-frame {
+  width: 100%;
+  height: 210px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: #ece8df;
+  display: block;
 }
 
-function renderLove(rng, primary, secondary) {
-  const cx = 200 + randRange(rng, -8, 8);
-  const cy = 100;
-  const s = randRange(rng, 0.88, 1.12);
-  const offset = randRange(rng, 6, 13);
-
-  const heartPath = (x, y, scale) => {
-    const w = 44 * scale;
-    const h = 42 * scale;
-    return `M ${fmt(x)} ${fmt(y + h * 0.65)}
-            C ${fmt(x - w * 1.15)} ${fmt(y + h * 0.05)}, ${fmt(x - w * 0.85)} ${fmt(y - h * 0.85)}, ${fmt(x)} ${fmt(y - h * 0.28)}
-            C ${fmt(x + w * 0.85)} ${fmt(y - h * 0.85)}, ${fmt(x + w * 1.15)} ${fmt(y + h * 0.05)}, ${fmt(x)} ${fmt(y + h * 0.65)} Z`;
-  };
-
-  let ripples = '';
-  for (let i = 1; i <= 3; i++) {
-    const r = 34 + i * 18;
-    ripples += `<circle cx="${fmt(cx)}" cy="${fmt(cy - 2)}" r="${fmt(r)}" fill="none" stroke="${secondary}" stroke-width="0.9" stroke-dasharray="4 5" opacity="${fmt(0.45 - i * 0.09)}" />`;
-  }
-
-  return `
-    ${ripples}
-    <path d="${heartPath(cx - offset * 0.45, cy, s)}" fill="${primary}" fill-opacity="0.12" stroke="${primary}" stroke-width="1.8" />
-    <path d="${heartPath(cx + offset * 0.55, cy - 3, s * 0.86)}" fill="none" stroke="${secondary}" stroke-width="1.4" opacity="0.85" />
-    <path d="M 70 154 Q 200 ${fmt(126 + randRange(rng, -12, 12))} 330 154" fill="none" stroke="${primary}" stroke-width="1" opacity="0.45" />
-    ${drawParticles(rng, primary, 9, 70, 330, 26, 170)}
-  `;
+.prompt-box {
+  padding: 0.75rem 0.85rem;
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-card);
+  border: 1px solid var(--border);
 }
 
-function renderNight(rng, primary, secondary, minimalBg = false) {
-  const mx = minimalBg ? randRange(rng, 290, 335) : randRange(rng, 165, 235);
-  const my = minimalBg ? randRange(rng, 38, 62) : randRange(rng, 66, 92);
-  const mr = minimalBg ? randRange(rng, 16, 22) : randRange(rng, 26, 36);
-  const crescentShift = mr * randRange(rng, 0.42, 0.68);
-  const maskId = `moon-mask-${Math.floor(rng() * 1000000)}`;
-
-  let stars = '';
-  const points = [];
-  const starCount = minimalBg ? 8 : 14;
-  for (let i = 0; i < starCount; i++) {
-    const sx = randRange(rng, 35, 365);
-    const sy = randRange(rng, 22, 168);
-    const sr = randRange(rng, 1.0, 2.3);
-    points.push([sx, sy]);
-    stars += `<circle cx="${fmt(sx)}" cy="${fmt(sy)}" r="${fmt(sr)}" fill="${secondary}" opacity="${fmt(randRange(rng, 0.35, 0.9))}" />`;
-    if (i % 4 === 0) {
-      stars += `<path d="M ${fmt(sx - 5)} ${fmt(sy)} L ${fmt(sx + 5)} ${fmt(sy)} M ${fmt(sx)} ${fmt(sy - 5)} L ${fmt(sx)} ${fmt(sy + 5)}" stroke="${primary}" stroke-width="0.9" opacity="0.65" />`;
-    }
-  }
-
-  let constellation = '';
-  if (!minimalBg && points.length >= 5) {
-    constellation = `<polyline points="${points.slice(0, 5).map((p) => `${fmt(p[0])},${fmt(p[1])}`).join(' ')}" fill="none" stroke="${secondary}" stroke-width="0.8" stroke-dasharray="2 3" opacity="0.45" />`;
-  }
-
-  const horizon = minimalBg
-    ? ''
-    : `<path d="M 40 165 Q 200 ${fmt(146 + randRange(rng, -8, 8))} 360 165" fill="none" stroke="${primary}" stroke-width="1.2" opacity="0.4" />`;
-
-  return `
-    <defs>
-      <mask id="${maskId}">
-        <rect x="0" y="0" width="400" height="200" fill="white" />
-        <circle cx="${fmt(mx + crescentShift)}" cy="${fmt(my - crescentShift * 0.25)}" r="${fmt(mr * 0.92)}" fill="black" />
-      </mask>
-    </defs>
-    ${constellation}
-    ${stars}
-    <circle cx="${fmt(mx)}" cy="${fmt(my)}" r="${fmt(mr)}" fill="${primary}" fill-opacity="0.22" stroke="${primary}" stroke-width="1.6" mask="url(#${maskId})" />
-    ${horizon}
-  `;
-}
-
-function renderSea(rng, primary, secondary) {
-  let waves = '';
-  const waveCount = 5;
-  for (let i = 0; i < waveCount; i++) {
-    const baseY = 74 + i * 21;
-    const amp = randRange(rng, 10, 20);
-    const phase = randRange(rng, 0, 50);
-    const stroke = i % 2 === 0 ? primary : secondary;
-    const opacity = 0.85 - i * 0.11;
-    waves += `
-      <path d="M 28 ${fmt(baseY)}
-               C ${fmt(95 + phase)} ${fmt(baseY - amp)}, ${fmt(145 + phase)} ${fmt(baseY + amp)}, 200 ${fmt(baseY)}
-               C ${fmt(255 - phase * 0.5)} ${fmt(baseY - amp)}, ${fmt(310 - phase * 0.5)} ${fmt(baseY + amp)}, 372 ${fmt(baseY)}"
-            fill="none" stroke="${stroke}" stroke-width="${fmt(2.0 - i * 0.22)}" stroke-linecap="round" opacity="${fmt(opacity)}" />
-    `;
-  }
-
-  const sunX = randRange(rng, 130, 270);
-  const sunY = randRange(rng, 44, 58);
-  const sun = `<circle cx="${fmt(sunX)}" cy="${fmt(sunY)}" r="${fmt(randRange(rng, 15, 22))}" fill="${secondary}" fill-opacity="0.16" stroke="${secondary}" stroke-width="1.3" />`;
-  return `${sun}${waves}${drawParticles(rng, secondary, 8, 50, 350, 25, 165)}`;
-}
-
-function renderFlower(rng, primary, secondary) {
-  const cx = 200 + randRange(rng, -12, 12);
-  const baseY = 174;
-  const topY = randRange(rng, 68, 86);
-  const curveX = cx + randRange(rng, -24, 24);
-  const petals = Math.floor(randRange(rng, 6, 10));
-  const petalLen = randRange(rng, 26, 36);
-  const petalW = randRange(rng, 9, 14);
-
-  let petalsSvg = '';
-  for (let i = 0; i < petals; i++) {
-    const angle = (360 / petals) * i + randRange(rng, -5, 5);
-    petalsSvg += `
-      <g transform="rotate(${fmt(angle)} ${fmt(cx)} ${fmt(topY)})">
-        <path d="M ${fmt(cx)} ${fmt(topY)} C ${fmt(cx - petalW)} ${fmt(topY - petalLen * 0.5)}, ${fmt(cx - petalW * 0.8)} ${fmt(topY - petalLen)}, ${fmt(cx)} ${fmt(topY - petalLen)} C ${fmt(cx + petalW * 0.8)} ${fmt(topY - petalLen)}, ${fmt(cx + petalW)} ${fmt(topY - petalLen * 0.5)}, ${fmt(cx)} ${fmt(topY)} Z"
-              fill="${primary}" fill-opacity="0.13" stroke="${primary}" stroke-width="1.35" />
-      </g>
-    `;
-  }
-
-  return `
-    <path d="M ${fmt(cx)} ${fmt(baseY)} Q ${fmt(curveX)} ${fmt((baseY + topY) / 2)} ${fmt(cx)} ${fmt(topY)}"
-          fill="none" stroke="${secondary}" stroke-width="1.8" stroke-linecap="round" />
-    <path d="M ${fmt(cx - 2)} ${fmt(baseY - 34)} Q ${fmt(cx - 34)} ${fmt(baseY - 56)} ${fmt(cx - 42)} ${fmt(baseY - 32)} Q ${fmt(cx - 20)} ${fmt(baseY - 22)} ${fmt(cx - 2)} ${fmt(baseY - 34)} Z"
-          fill="${secondary}" fill-opacity="0.15" stroke="${secondary}" stroke-width="1.2" />
-    <path d="M ${fmt(cx + 2)} ${fmt(baseY - 50)} Q ${fmt(cx + 34)} ${fmt(baseY - 72)} ${fmt(cx + 42)} ${fmt(baseY - 46)} Q ${fmt(cx + 20)} ${fmt(baseY - 38)} ${fmt(cx + 2)} ${fmt(baseY - 50)} Z"
-          fill="${secondary}" fill-opacity="0.15" stroke="${secondary}" stroke-width="1.2" />
-    ${petalsSvg}
-    <circle cx="${fmt(cx)}" cy="${fmt(topY)}" r="6" fill="${secondary}" fill-opacity="0.45" stroke="${primary}" stroke-width="1.4" />
-    ${drawParticles(rng, secondary, 8, 80, 320, 25, 165)}
-  `;
-}
-
-function renderTime(rng, primary, secondary) {
-  const cx = 200;
-  const cy = 100;
-  const r = randRange(rng, 48, 60);
-  const handHour = randRange(rng, 0, Math.PI * 2);
-  const handMin = randRange(rng, 0, Math.PI * 2);
-
-  let ticks = '';
-  for (let i = 0; i < 12; i++) {
-    const ang = (Math.PI * 2 * i) / 12;
-    const x1 = cx + Math.cos(ang) * (r - 6);
-    const y1 = cy + Math.sin(ang) * (r - 6);
-    const x2 = cx + Math.cos(ang) * r;
-    const y2 = cy + Math.sin(ang) * r;
-    ticks += `<line x1="${fmt(x1)}" y1="${fmt(y1)}" x2="${fmt(x2)}" y2="${fmt(y2)}" stroke="${primary}" stroke-width="${i % 3 === 0 ? '1.8' : '1'}" opacity="0.75" />`;
-  }
-
-  const hx = cx + Math.cos(handHour) * (r * 0.52);
-  const hy = cy + Math.sin(handHour) * (r * 0.52);
-  const mx = cx + Math.cos(handMin) * (r * 0.78);
-  const my = cy + Math.sin(handMin) * (r * 0.78);
-
-  return `
-    <circle cx="${cx}" cy="${cy}" r="${fmt(r + 16)}" fill="none" stroke="${secondary}" stroke-width="0.9" stroke-dasharray="3 5" opacity="0.55" />
-    <circle cx="${cx}" cy="${cy}" r="${fmt(r)}" fill="${primary}" fill-opacity="0.06" stroke="${primary}" stroke-width="1.6" />
-    ${ticks}
-    <line x1="${cx}" y1="${cy}" x2="${fmt(hx)}" y2="${fmt(hy)}" stroke="${primary}" stroke-width="2.2" stroke-linecap="round" />
-    <line x1="${cx}" y1="${cy}" x2="${fmt(mx)}" y2="${fmt(my)}" stroke="${secondary}" stroke-width="1.5" stroke-linecap="round" />
-    <circle cx="${cx}" cy="${cy}" r="3.2" fill="${primary}" />
-    ${drawParticles(rng, secondary, 9, 60, 340, 20, 180)}
-  `;
-}
-
-function renderCity(rng, primary, secondary) {
-  const baseY = 166;
-  let buildings = '';
-  let x = 54;
-  while (x < 332) {
-    const w = randRange(rng, 20, 36);
-    const h = randRange(rng, 40, 108);
-    const y = baseY - h;
-    buildings += `<rect x="${fmt(x)}" y="${fmt(y)}" width="${fmt(w)}" height="${fmt(h)}" fill="${primary}" fill-opacity="0.08" stroke="${primary}" stroke-width="1.3" />`;
-    const cols = Math.max(1, Math.floor(w / 10));
-    const rows = Math.max(2, Math.floor(h / 18));
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        if (rng() > 0.45) {
-          const wx = x + 5 + c * 9;
-          const wy = y + 8 + r * 14;
-          if (wx + 3 < x + w - 3 && wy + 4 < baseY - 4) {
-            buildings += `<rect x="${fmt(wx)}" y="${fmt(wy)}" width="3.5" height="5" fill="${secondary}" opacity="${fmt(randRange(rng, 0.35, 0.85))}" />`;
-          }
-        }
-      }
-    }
-    x += w + randRange(rng, 2, 7);
-  }
-
-  return `
-    ${buildings}
-    <line x1="34" y1="${baseY}" x2="366" y2="${baseY}" stroke="${primary}" stroke-width="1.5" opacity="0.7" />
-    <path d="M 44 176 Q 200 ${fmt(170 + randRange(rng, -5, 8))} 356 176" fill="none" stroke="${secondary}" stroke-width="1" stroke-dasharray="5 4" opacity="0.55" />
-    ${drawParticles(rng, secondary, 7, 45, 355, 18, 65)}
-  `;
-}
-
-function renderAbstractGeometric(rng, primary, secondary) {
-  const cx = 200 + randRange(rng, -15, 15);
-  const cy = 100 + randRange(rng, -8, 8);
-  let shapes = '';
-
-  const ringCount = Math.floor(randRange(rng, 2, 5));
-  for (let i = 0; i < ringCount; i++) {
-    const r = randRange(rng, 22, 74);
-    const ox = cx + randRange(rng, -42, 42);
-    const oy = cy + randRange(rng, -20, 20);
-    const dashed = i % 2 === 1 ? 'stroke-dasharray="4 5"' : '';
-    shapes += `<circle cx="${fmt(ox)}" cy="${fmt(oy)}" r="${fmt(r)}" fill="none" stroke="${i % 2 === 0 ? primary : secondary}" stroke-width="1.25" ${dashed} opacity="${fmt(randRange(rng, 0.35, 0.85))}" />`;
-  }
-
-  const yWave1 = randRange(rng, 45, 145);
-  const yWave2 = randRange(rng, 45, 145);
-  shapes += `<path d="M 46 ${fmt(yWave1)} C 130 ${fmt(yWave1 - 45)}, 270 ${fmt(yWave2 + 45)}, 354 ${fmt(yWave2)}" fill="none" stroke="${primary}" stroke-width="1.6" opacity="0.75" />`;
-
-  const polyPts = [];
-  const vertices = Math.floor(randRange(rng, 3, 6));
-  const polyR = randRange(rng, 34, 58);
-  const rot = randRange(rng, 0, Math.PI * 2);
-  for (let i = 0; i < vertices; i++) {
-    const ang = rot + (Math.PI * 2 * i) / vertices;
-    polyPts.push(`${fmt(cx + Math.cos(ang) * polyR)},${fmt(cy + Math.sin(ang) * polyR)}`);
-  }
-  shapes += `<polygon points="${polyPts.join(' ')}" fill="${secondary}" fill-opacity="0.09" stroke="${secondary}" stroke-width="1.2" />`;
-
-  return `${shapes}${drawParticles(rng, primary, 12, 40, 360, 20, 180)}`;
-}
-
-export function generatePoemArtSVG(tags, seed = 1, options = {}) {
-  const rng = mulberry32(seed);
-  const primary = options.accentColor || '#8C5A3C';
-  const secondary = options.secondaryColor || primary;
-  const themes = detectThemes(tags);
-  const mainTheme = themes[0] || 'abstract';
-  const secondTheme = themes[1] || null;
-
-  let bodySvg = '';
-  switch (mainTheme) {
-    case 'butterfly':
-      bodySvg = renderButterfly(rng, primary, secondary);
-      break;
-    case 'love':
-      bodySvg = renderLove(rng, primary, secondary);
-      break;
-    case 'night':
-      bodySvg = renderNight(rng, primary, secondary, false);
-      break;
-    case 'sea':
-      bodySvg = renderSea(rng, primary, secondary);
-      break;
-    case 'flower':
-      bodySvg = renderFlower(rng, primary, secondary);
-      break;
-    case 'time':
-      bodySvg = renderTime(rng, primary, secondary);
-      break;
-    case 'city':
-      bodySvg = renderCity(rng, primary, secondary);
-      break;
-    default:
-      bodySvg = renderAbstractGeometric(rng, primary, secondary);
-      break;
-  }
-
-  // Se houver segunda tag compatível (ex: borboleta + noite), adiciona sutil camada celeste
-  if (secondTheme === 'night' && mainTheme !== 'night') {
-    bodySvg = renderNight(rng, primary, secondary, true) + bodySvg;
-  }
-
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200" width="400" height="200" role="img" aria-hidden="true">${bodySvg}</svg>`;
-}
-
-export function applyPoemCardStyle(cardEl, styleObj = {}, isDarkTheme = false) {
-  if (!cardEl) return;
-  const style = { ...DEFAULT_STYLE, ...(styleObj || {}) };
-
-  cardEl.classList.remove('font-serif', 'font-typewriter', 'font-modern', 'font-handwritten');
-  const validFont = FONT_OPTIONS.some((f) => f.id === style.fontFamily) ? style.fontFamily : 'serif';
-  cardEl.classList.add(`font-${validFont}`);
-
-  const bodyEl = cardEl.querySelector('.poem-body');
-  const titleEl = cardEl.querySelector('.poem-title');
-  const authorEl = cardEl.querySelector('.poem-author-line');
-  const notesEl = cardEl.querySelector('.poem-notes');
-
-  if (style.customColors) {
-    cardEl.style.backgroundColor = style.cardBg || DEFAULT_STYLE.cardBg;
-    cardEl.style.color = style.poemColor || DEFAULT_STYLE.poemColor;
-    if (bodyEl) bodyEl.style.color = style.poemColor || DEFAULT_STYLE.poemColor;
-    if (titleEl) titleEl.style.color = style.poemColor || DEFAULT_STYLE.poemColor;
-    if (authorEl) authorEl.style.color = style.authorColor || DEFAULT_STYLE.authorColor;
-    if (notesEl) notesEl.style.color = style.authorColor || DEFAULT_STYLE.authorColor;
-  } else {
-    cardEl.style.backgroundColor = '';
-    cardEl.style.color = '';
-    if (bodyEl) bodyEl.style.color = '';
-    if (titleEl) titleEl.style.color = '';
-    if (authorEl) authorEl.style.color = '';
-    if (notesEl) notesEl.style.color = '';
-  }
-
-  return {
-    accentColor: style.accentColor || (isDarkTheme ? '#D6A16B' : '#8C5A3C'),
-    secondaryColor: style.customColors
-      ? (style.authorColor || style.accentColor || '#8C5A3C')
-      : (isDarkTheme ? '#A99E8E' : '#8C5A3C'),
-  };
-}
-
-function svgToDataUri(svgString) {
-  const bytes = new TextEncoder().encode(svgString);
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return 'data:image/svg+xml;base64,' + btoa(binary);
-}
-
-function escapeHtml(str) {
-  return String(str || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-export async function generateStoriesCardImage(poem, projectName, isDarkTheme) {
-  const stage = document.getElementById('story-capture-stage');
-  if (!stage) throw new Error('Container de Stories não encontrado.');
-
-  const style = { ...DEFAULT_STYLE, ...(poem.style || {}) };
-  const useCustom = Boolean(style.customColors);
-
-  const bg = useCustom ? (style.cardBg || '#FFFDF7') : (isDarkTheme ? '#1F1C18' : '#FFFDF7');
-  const poemColor = useCustom ? (style.poemColor || '#2A231B') : (isDarkTheme ? '#EDE4D5' : '#2A231B');
-  const authorColor = useCustom ? (style.authorColor || '#6E6254') : (isDarkTheme ? '#A99E8E' : '#6E6254');
-  const accentColor = style.accentColor || (isDarkTheme ? '#D6A16B' : '#8C5A3C');
-  const fontCss = getFontCss(style.fontFamily);
-
-  const svgStr = generatePoemArtSVG(poem.tags || [], poem.seed || 1, {
-    accentColor,
-    secondaryColor: authorColor,
-  });
-  const svgUri = svgToDataUri(svgStr);
-
-  // Ajusta o tamanho da fonte no poster 9:16 conforme extensão do poema
-  const bodyText = String(poem.body || '').trim();
-  const lineCount = bodyText.split('\n').length;
-  const charCount = bodyText.length;
-  let bodyFontSize = 16;
-  let lineHeight = 1.55;
-  if (charCount > 450 || lineCount > 16) {
-    bodyFontSize = 11.5;
-    lineHeight = 1.42;
-  } else if (charCount > 260 || lineCount > 11) {
-    bodyFontSize = 13.2;
-    lineHeight = 1.48;
-  } else if (charCount > 150 || lineCount > 7) {
-    bodyFontSize = 14.5;
-    lineHeight = 1.52;
-  }
-  if (style.fontFamily === 'handwritten') {
-    bodyFontSize += 2;
-  }
-
-  const authorText = [poem.author || 'Anônimo', poem.year ? `(${poem.year})` : '']
-    .filter(Boolean)
-    .join(' ');
-
-  stage.innerHTML = `
-    <div class="story-poster" id="story-poster-render" style="background-color:${bg}; color:${poemColor}; font-family:${fontCss}; border: 1px solid ${accentColor}33;">
-      <div class="story-poster-art">
-        <img id="story-svg-img" src="${svgUri}" alt="" width="308" height="155" />
-      </div>
-      <div class="story-poster-content">
-        ${poem.title ? `<h2 class="story-poster-title" style="color:${poemColor};">${escapeHtml(poem.title)}</h2>` : ''}
-        <p class="story-poster-body" style="color:${poemColor}; font-size:${bodyFontSize}px; line-height:${lineHeight};">${escapeHtml(bodyText)}</p>
-      </div>
-      <div class="story-poster-footer" style="border-top-color:${authorColor}44; color:${authorColor};">
-        <span class="story-poster-author">— ${escapeHtml(authorText)}</span>
-        <span class="story-poster-watermark">${escapeHtml(projectName || 'Poemas na Rua')}</span>
-      </div>
-    </div>
-  `;
-
-  const svgImg = document.getElementById('story-svg-img');
-  if (svgImg) {
-    await new Promise((resolve) => {
-      if (svgImg.complete) return resolve();
-      svgImg.onload = resolve;
-      svgImg.onerror = resolve;
-    });
-  }
-
-  if (document.fonts && document.fonts.ready) {
-    await document.fonts.ready;
-  }
-
-  const posterEl = document.getElementById('story-poster-render');
-  if (typeof window.html2canvas === 'function') {
-    const canvas = await window.html2canvas(posterEl, {
-      scale: 3, // 360x640 -> 1080x1920 (Full HD 9:16 Stories)
-      useCORS: true,
-      backgroundColor: bg,
-      logging: false,
-    });
-    const dataUrl = canvas.toDataURL('image/png');
-    stage.innerHTML = '';
-    return dataUrl;
-  }
-
-  throw new Error('Biblioteca html2canvas indisponível.');
+.btn-ignore-active {
+  background-color: rgba(181, 61, 55, 0.14) !important;
+  border-color: var(--danger) !important;
+  color: var(--danger) !important;
 }
 """
-# === FIM PARTE 4 ===
 
-### Código da PARTE 5 de 8
 
-# === INICIO PARTE 5 ===
 STATIC_FILES["pdf_generator.js"] = r"""// Gerador Vetorial de Folhas PDF com QR Codes Configuráveis para Adesivos
 
 export const PAPER_FORMATS = {
@@ -2893,12 +2382,1027 @@ export function generateQrStickersPdf(items, options = {}) {
   };
 }
 """
-# === FIM PARTE 5 ===
+# === FIM ETAPA 1 DE 3 ===
+# === INICIO ETAPA 2 DE 3 ===
+STATIC_FILES["art_engine.js"] = r"""// Motor de Arte Procedural SVG V2 (Composição em Camadas) e Gerador de Card 9:16 para Stories
+
+export const FONT_OPTIONS = [
+  { id: 'serif', label: 'Serifada clássica', css: "'Cormorant Garamond', Georgia, serif" },
+  { id: 'typewriter', label: 'Máquina de escrever', css: "'Courier Prime', 'Courier New', monospace" },
+  { id: 'modern', label: 'Moderna limpa', css: "'Plus Jakarta Sans', system-ui, sans-serif" },
+  { id: 'handwritten', label: 'Manuscrita elegante', css: "'Caveat', cursive" },
+];
+
+export const DEFAULT_STYLE = {
+  customColors: false,
+  poemColor: '#2A231B',
+  authorColor: '#6E6254',
+  cardBg: '#FFFDF7',
+  accentColor: '#8C5A3C',
+  fontFamily: 'serif',
+};
+
+export function getFontCss(fontId) {
+  const found = FONT_OPTIONS.find((f) => f.id === fontId);
+  return found ? found.css : FONT_OPTIONS[0].css;
+}
+
+export function normalizeTextToken(str) {
+  return String(str || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+}
+
+let globalSvgCounter = 0;
+
+function singularizePt(word) {
+  if (word.length <= 3) return word;
+  if (word.endsWith('oes')) return word.slice(0, -3) + 'ao';
+  if (word.endsWith('ais')) return word.slice(0, -3) + 'al';
+  if (word.endsWith('ois')) return word.slice(0, -3) + 'ol';
+  if (word.endsWith('ns')) return word.slice(0, -2) + 'm';
+  if (word.endsWith('res') || word.endsWith('zes')) return word.slice(0, -2);
+  if (word.endsWith('s') && !word.endsWith('ss')) return word.slice(0, -1);
+  return word;
+}
+
+// PRNG determinístico (Mulberry32) para gerar variações reproduzíveis via seed
+function mulberry32(seedInput) {
+  let a = (Number(seedInput) || 1) >>> 0;
+  if (a === 0) a = 1337;
+  return function () {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function rr(rng, min, max) {
+  return min + rng() * (max - min);
+}
+
+function f(num) {
+  return Number(num).toFixed(2);
+}
+
+function particles(rng, color, count, x1, x2, y1, y2) {
+  let out = '';
+  for (let i = 0; i < count; i++) {
+    out += `<circle cx="${f(rr(rng, x1, x2))}" cy="${f(rr(rng, y1, y2))}" r="${f(rr(rng, 0.8, 1.9))}" fill="${color}" opacity="${f(rr(rng, 0.2, 0.55))}" />`;
+  }
+  return out;
+}
+
+const THEMES = {
+  // ==================== CÉU ====================
+  noite: {
+    label: 'Noite / Lua',
+    layer: 'sky',
+    keywords: ['noite', 'lua', 'luar', 'madrugada', 'escuro', 'eclipse', 'moon', 'night'],
+    render: ({ rng, p, s, uid }) => {
+      const mx = rr(rng, 295, 344);
+      const my = rr(rng, 32, 52);
+      const mr = rr(rng, 17, 23);
+      const shift = mr * rr(rng, 0.45, 0.66);
+      const maskId = `m-moon-${uid}`;
+      let stars = '';
+      for (let i = 0; i < 8; i++) {
+        stars += `<circle cx="${f(rr(rng, 30, 370))}" cy="${f(rr(rng, 14, 68))}" r="${f(rr(rng, 0.8, 1.8))}" fill="${s}" opacity="${f(rr(rng, 0.35, 0.8))}" />`;
+      }
+      return `
+        <defs><mask id="${maskId}"><rect width="400" height="200" fill="white"/><circle cx="${f(mx + shift)}" cy="${f(my - shift * 0.25)}" r="${f(mr * 0.92)}" fill="black"/></mask></defs>
+        ${stars}
+        <circle cx="${f(mx)}" cy="${f(my)}" r="${f(mr)}" fill="${p}" fill-opacity="0.2" stroke="${p}" stroke-width="1.4" mask="url(#${maskId})" />
+      `;
+    },
+  },
+
+  sol: {
+    label: 'Sol / Dia',
+    layer: 'sky',
+    keywords: ['sol', 'amanhecer', 'dia', 'manha', 'calor', 'entardecer', 'sun'],
+    render: ({ rng, p, s }) => {
+      const sx = rr(rng, 58, 108);
+      const sy = rr(rng, 34, 52);
+      const r = rr(rng, 15, 20);
+      let rays = '';
+      for (let i = 0; i < 10; i++) {
+        const ang = (Math.PI * 2 * i) / 10;
+        rays += `<line x1="${f(sx + Math.cos(ang) * (r + 4))}" y1="${f(sy + Math.sin(ang) * (r + 4))}" x2="${f(sx + Math.cos(ang) * (r + 11))}" y2="${f(sy + Math.sin(ang) * (r + 11))}" stroke="${s}" stroke-width="1.2" stroke-linecap="round" opacity="0.65" />`;
+      }
+      return `<circle cx="${f(sx)}" cy="${f(sy)}" r="${f(r)}" fill="${p}" fill-opacity="0.16" stroke="${p}" stroke-width="1.45" />${rays}`;
+    },
+  },
+
+  estrelas: {
+    label: 'Estrelas / Cosmos',
+    layer: 'sky',
+    keywords: ['estrela', 'cosmos', 'universo', 'ceu', 'galaxia', 'constelacao', 'sonho', 'star'],
+    render: ({ rng, p, s }) => {
+      const pts = [];
+      let out = '';
+      for (let i = 0; i < 6; i++) {
+        const x = 44 + i * 62 + rr(rng, -15, 15);
+        const y = rr(rng, 16, 62);
+        pts.push([x, y]);
+        out += `<path d="M ${f(x - 4)} ${f(y)} L ${f(x + 4)} ${f(y)} M ${f(x)} ${f(y - 4)} L ${f(x)} ${f(y + 4)}" stroke="${p}" stroke-width="1.1" opacity="0.72" />`;
+      }
+      return `<polyline points="${pts.map((pt) => `${f(pt[0])},${f(pt[1])}`).join(' ')}" fill="none" stroke="${s}" stroke-width="0.8" stroke-dasharray="2 3" opacity="0.42" />` + out;
+    },
+  },
+
+  nuvem: {
+    label: 'Nuvens',
+    layer: 'sky',
+    keywords: ['nuvem', 'nuvens', 'algodao', 'cloud'],
+    render: ({ rng, p, s }) => {
+      const drawCloud = (cx, cy, sc, col) => `
+        <g transform="translate(${f(cx)},${f(cy)}) scale(${f(sc)})">
+          <path d="M -30 8 Q -38 8 -38 0 Q -38 -9 -28 -10 Q -24 -22 -10 -22 Q 4 -22 9 -11 Q 18 -13 24 -5 Q 32 -4 32 3 Q 32 8 24 8 Z"
+                fill="${col}" fill-opacity="0.08" stroke="${col}" stroke-width="1.2" stroke-linejoin="round" />
+        </g>`;
+      return (
+        drawCloud(rr(rng, 75, 130), rr(rng, 28, 44), rr(rng, 0.72, 0.88), s) +
+        drawCloud(rr(rng, 255, 315), rr(rng, 24, 42), rr(rng, 0.62, 0.78), p)
+      );
+    },
+  },
+
+  arcoiris: {
+    label: 'Arco-íris',
+    layer: 'sky',
+    keywords: ['arcoiris', 'arco-iris', 'arco', 'cores', 'rainbow'],
+    render: ({ p, s }) => {
+      let arcs = '';
+      const cx = 200;
+      for (let i = 0; i < 3; i++) {
+        const rx = 148 + i * 10;
+        const ry = 88 + i * 7;
+        const dash = i === 1 ? ' stroke-dasharray="4 4"' : '';
+        arcs += `<path d="M ${f(cx - rx)} 132 A ${rx} ${ry} 0 0 1 ${f(cx + rx)} 132" fill="none" stroke="${i % 2 === 0 ? p : s}" stroke-width="1" opacity="${f(0.36 - i * 0.08)}"${dash} />`;
+      }
+      return arcs;
+    },
+  },
+
+  // ==================== ATMOSFERA ====================
+  chuva: {
+    label: 'Chuva',
+    layer: 'atmosphere',
+    keywords: ['chuva', 'tempestade', 'garoa', 'pingo', 'gota', 'chover', 'rain'],
+    render: ({ rng, p, s, activeSet }) => {
+      let out = '';
+      const hasUmbrella = activeSet.has('guardachuva');
+      for (let i = 0; i < 16; i++) {
+        const x = rr(rng, 32, 368);
+        const y = rr(rng, 16, 146);
+        if (hasUmbrella && x > 165 && x < 235 && y > 68 && y < 138) continue;
+        const len = rr(rng, 9, 16);
+        out += `<line x1="${f(x)}" y1="${f(y)}" x2="${f(x - 3.5)}" y2="${f(y + len)}" stroke="${i % 2 === 0 ? s : p}" stroke-width="0.95" stroke-linecap="round" opacity="${f(rr(rng, 0.22, 0.45))}" />`;
+      }
+      return out;
+    },
+  },
+
+  vento: {
+    label: 'Vento / Brisa',
+    layer: 'atmosphere',
+    keywords: ['vento', 'brisa', 'sopro', 'ar', 'wind'],
+    render: ({ rng, p, s }) => {
+      let out = '';
+      for (let i = 0; i < 3; i++) {
+        const y = 38 + i * 38 + rr(rng, -6, 6);
+        const curlX = rr(rng, 275, 345);
+        out += `<path d="M 35 ${f(y)} Q 130 ${f(y - 14)} 210 ${f(y)} T ${f(curlX)} ${f(y - 5)} C ${f(curlX + 14)} ${f(y - 7)}, ${f(curlX + 14)} ${f(y - 18)}, ${f(curlX + 4)} ${f(y - 17)}" fill="none" stroke="${i % 2 === 0 ? s : p}" stroke-width="1.15" stroke-linecap="round" opacity="0.45" />`;
+      }
+      return out;
+    },
+  },
+
+  nevoa: {
+    label: 'Névoa / Silêncio',
+    layer: 'atmosphere',
+    keywords: ['nevoa', 'neblina', 'silencio', 'bruma', 'vazio', 'fumaca'],
+    render: ({ rng, s }) => {
+      let out = '';
+      for (let i = 0; i < 4; i++) {
+        const y = 48 + i * 26;
+        out += `<line x1="${f(rr(rng, 30, 80))}" y1="${f(y)}" x2="${f(rr(rng, 310, 370))}" y2="${f(y)}" stroke="${s}" stroke-width="1" stroke-dasharray="14 10" opacity="0.22" />`;
+      }
+      return out;
+    },
+  },
+
+  // ==================== HORIZONTE (COOPERATIVO) ====================
+  montanha: {
+    label: 'Montanha / Serra',
+    layer: 'horizon_back',
+    keywords: ['montanha', 'serra', 'morro', 'pedra', 'vale', 'pico', 'mountain'],
+    render: ({ rng, p, s, activeSet }) => {
+      const base = activeSet.has('mar') ? 148 : 168;
+      const topMin = activeSet.has('mar') ? 106 : 112;
+      const hasRoad = activeSet.has('estrada') && !activeSet.has('mar');
+
+      if (hasRoad) {
+        return `
+          <path d="M 28 ${base} L 92 ${f(topMin + 4)} L 168 ${base} Z" fill="${s}" fill-opacity="0.09" stroke="${p}" stroke-width="1.35" stroke-linejoin="round" />
+          <path d="M 232 ${base} L 308 ${f(topMin)} L 372 ${base} Z" fill="${s}" fill-opacity="0.09" stroke="${p}" stroke-width="1.35" stroke-linejoin="round" />
+        `;
+      }
+      const p1 = rr(rng, 98, 138);
+      const p2 = rr(rng, 185, 222);
+      const p3 = rr(rng, 268, 312);
+      return `
+        <path d="M 28 ${base} L ${f(p1)} ${f(topMin + 6)} L 172 ${base - 4} L ${f(p2)} ${f(topMin)} L 254 ${base - 6} L ${f(p3)} ${f(topMin + 8)} L 372 ${base} Z"
+              fill="${s}" fill-opacity="0.09" stroke="${p}" stroke-width="1.35" stroke-linejoin="round" />
+      `;
+    },
+  },
+
+  cidade: {
+    label: 'Cidade / Rua',
+    layer: 'horizon_mid',
+    keywords: ['cidade', 'rua', 'urbano', 'urbana', 'predio', 'esquina', 'asfalto', 'poste', 'city'],
+    render: ({ rng, p, s, activeSet }) => {
+      const base = 176;
+      const hasTree = activeSet.has('arvore');
+      const hasRoad = activeSet.has('estrada');
+      const hasHouse = activeSet.has('casa');
+      const minX = hasTree || hasHouse ? 84 : 36;
+      const maxX = hasTree ? 316 : 364;
+
+      let out = `<line x1="${minX - 6}" y1="${base}" x2="${maxX + 6}" y2="${base}" stroke="${p}" stroke-width="1.2" opacity="0.55" />`;
+
+      const drawBlock = (startX, endX) => {
+        let x = startX;
+        while (x < endX - 14) {
+          const w = rr(rng, 14, 24);
+          const h = rr(rng, 22, 42);
+          out += `<rect x="${f(x)}" y="${f(base - h)}" width="${f(w)}" height="${f(h)}" fill="${p}" fill-opacity="0.07" stroke="${s}" stroke-width="1.05" />`;
+          if (rng() > 0.35) {
+            out += `<rect x="${f(x + 4)}" y="${f(base - h + 6)}" width="2.8" height="3.8" fill="${p}" opacity="0.6" />`;
+          }
+          if (w > 18 && rng() > 0.45) {
+            out += `<rect x="${f(x + 11)}" y="${f(base - h + 13)}" width="2.8" height="3.8" fill="${p}" opacity="0.5" />`;
+          }
+          x += w + rr(rng, 2, 5);
+        }
+      };
+
+      if (hasRoad) {
+        drawBlock(minX, 162);
+        drawBlock(238, maxX);
+      } else {
+        drawBlock(minX, maxX);
+      }
+      return out;
+    },
+  },
+
+  mar: {
+    label: 'Mar / Água',
+    layer: 'horizon_front',
+    keywords: ['mar', 'agua', 'oceano', 'rio', 'onda', 'mare', 'lagrima', 'praia', 'sea', 'water'],
+    render: ({ rng, p, s, activeSet }) => {
+      const hasHouse = activeSet.has('casa');
+      const hasLighthouse = activeSet.has('farol');
+      const startX = hasHouse || hasLighthouse ? 92 : 28;
+      let waves = '';
+      for (let i = 0; i < 3; i++) {
+        const by = 154 + i * 11;
+        const amp = rr(rng, 4.5, 8);
+        const ph = rr(rng, 0, 28);
+        const mid = (startX + 372) / 2;
+        waves += `<path d="M ${startX} ${f(by)} Q ${f((startX + mid) / 2)} ${f(by - amp)} ${f(mid)} ${f(by)} T 372 ${f(by + (ph % 2 === 0 ? 0 : 1))}" fill="none" stroke="${i === 0 ? p : s}" stroke-width="${f(1.65 - i * 0.25)}" stroke-linecap="round" opacity="${f(0.82 - i * 0.16)}" />`;
+      }
+      return waves;
+    },
+  },
+
+  estrada: {
+    label: 'Estrada / Ponte',
+    layer: 'horizon_front',
+    keywords: ['estrada', 'caminho', 'trilha', 'destino', 'passo', 'jornada', 'distancia', 'ponte', 'road'],
+    render: ({ p, s, activeSet }) => {
+      if (activeSet.has('mar')) {
+        return `
+          <path d="M 142 154 Q 200 124 258 154" fill="none" stroke="${p}" stroke-width="2" />
+          <path d="M 148 154 Q 200 132 252 154" fill="none" stroke="${s}" stroke-width="1.1" />
+          <line x1="168" y1="140" x2="168" y2="154" stroke="${s}" stroke-width="1.1" />
+          <line x1="200" y1="135" x2="200" y2="154" stroke="${s}" stroke-width="1.1" />
+          <line x1="232" y1="140" x2="232" y2="154" stroke="${s}" stroke-width="1.1" />
+        `;
+      }
+      return `
+        <line x1="34" y1="146" x2="165" y2="146" stroke="${s}" stroke-width="0.9" opacity="0.4" />
+        <line x1="235" y1="146" x2="366" y2="146" stroke="${s}" stroke-width="0.9" opacity="0.4" />
+        <path d="M 191 146 Q 178 164 128 184" fill="none" stroke="${p}" stroke-width="1.5" />
+        <path d="M 209 146 Q 222 164 272 184" fill="none" stroke="${p}" stroke-width="1.5" />
+        <path d="M 200 148 L 200 184" fill="none" stroke="${s}" stroke-width="1.2" stroke-dasharray="4 5" />
+      `;
+    },
+  },
+
+  casa: {
+    label: 'Casa / Janela',
+    layer: 'horizon_anchor',
+    keywords: ['casa', 'lar', 'janela', 'porta', 'telhado', 'abrigo', 'quarto', 'home'],
+    render: ({ p, s, activeSet }) => {
+      const onCliff = activeSet.has('mar');
+      const hx = onCliff ? 56 : 58;
+      const hy = onCliff ? 148 : 154;
+      const ground = onCliff
+        ? `<path d="M 26 176 Q 58 158 96 176" fill="${s}" fill-opacity="0.12" stroke="${s}" stroke-width="1.2" />`
+        : `<line x1="26" y1="176" x2="90" y2="176" stroke="${s}" stroke-width="1.2" opacity="0.6" />`;
+      return `
+        ${ground}
+        <g transform="translate(${hx},${hy})">
+          <polygon points="-20,6 0,-12 20,6" fill="${p}" fill-opacity="0.16" stroke="${p}" stroke-width="1.35" />
+          <rect x="-15" y="6" width="30" height="21" fill="${s}" fill-opacity="0.08" stroke="${p}" stroke-width="1.35" />
+          <rect x="-4" y="13" width="8" height="14" fill="none" stroke="${s}" stroke-width="1.1" />
+          <line x1="10" y1="-4" x2="10" y2="-14" stroke="${p}" stroke-width="2" />
+        </g>
+      `;
+    },
+  },
+
+  farol: {
+    label: 'Farol / Guia',
+    layer: 'horizon_anchor',
+    keywords: ['farol', 'guia', 'sinal', 'costa', 'lighthouse'],
+    render: ({ p, s }) => `
+      <path d="M 28 176 Q 58 156 94 176" fill="${s}" fill-opacity="0.12" stroke="${s}" stroke-width="1.2" />
+      <g transform="translate(56,136)">
+        <polygon points="-8,32 -4.5,-16 4.5,-16 8,32" fill="${p}" fill-opacity="0.15" stroke="${p}" stroke-width="1.35" />
+        <rect x="-5.5" y="-23" width="11" height="7" fill="${s}" fill-opacity="0.25" stroke="${p}" stroke-width="1.2" />
+        <polygon points="-6.5,-23 0,-30 6.5,-23" fill="${p}" />
+        <polygon points="5.5,-20 140,-48 140,-2" fill="${s}" fill-opacity="0.09" />
+      </g>
+    `,
+  },
+
+  arvore: {
+    label: 'Árvore / Floresta',
+    layer: 'horizon_anchor',
+    keywords: ['arvore', 'floresta', 'bosque', 'raiz', 'mato', 'natureza', 'tree'],
+    render: ({ rng, p, s, activeSet }) => {
+      const drawTree = (tx, h, col) => `
+        <line x1="${f(tx)}" y1="176" x2="${f(tx)}" y2="${f(176 - h)}" stroke="${col}" stroke-width="1.6" />
+        <circle cx="${f(tx)}" cy="${f(176 - h - 9)}" r="${f(h * 0.44)}" fill="${col}" fill-opacity="0.12" stroke="${col}" stroke-width="1.25" />
+      `;
+      const skipLeft = activeSet.has('casa') || activeSet.has('farol');
+      let out = skipLeft ? '' : drawTree(rr(rng, 44, 62), rr(rng, 24, 32), s);
+      out += drawTree(rr(rng, 338, 356), rr(rng, 24, 32), p);
+      return out;
+    },
+  },
+
+  // ==================== ELEMENTOS CENTRAIS (HEROES & AERIAL) ====================
+  flor: {
+    label: 'Flor / Jardim',
+    layer: 'hero',
+    keywords: ['flor', 'jardim', 'rosa', 'primavera', 'semente', 'petala', 'girassol', 'flower'],
+    render: ({ rng, p, s }) => {
+      const petals = Math.floor(rr(rng, 6, 9));
+      const plen = rr(rng, 21, 27);
+      let pet = '';
+      for (let i = 0; i < petals; i++) {
+        const ang = (360 / petals) * i;
+        pet += `<g transform="rotate(${f(ang)} 0 -14)"><path d="M 0 -14 C -7.5 -25, -5.5 ${f(-14 - plen)}, 0 ${f(-14 - plen)} C 5.5 ${f(-14 - plen)}, 7.5 -25, 0 -14 Z" fill="${p}" fill-opacity="0.15" stroke="${p}" stroke-width="1.3"/></g>`;
+      }
+      return `
+        <path d="M 0 42 Q ${f(rr(rng, -8, 8))} 14 0 -14" fill="none" stroke="${s}" stroke-width="1.7" stroke-linecap="round" />
+        <path d="M -1 20 Q -20 7 -24 20 Q -11 27 -1 20 Z" fill="${s}" fill-opacity="0.17" stroke="${s}" stroke-width="1.15" />
+        <path d="M 1 11 Q 20 -2 24 11 Q 11 18 1 11 Z" fill="${s}" fill-opacity="0.17" stroke="${s}" stroke-width="1.15" />
+        ${pet}
+        <circle cx="0" cy="-14" r="4.8" fill="${s}" fill-opacity="0.48" stroke="${p}" stroke-width="1.25" />
+      `;
+    },
+  },
+
+  amor: {
+    label: 'Amor / Coração',
+    layer: 'hero',
+    keywords: ['amor', 'coracao', 'paixao', 'afeto', 'beijo', 'saudade', 'amar', 'romance', 'carinho', 'love', 'heart'],
+    render: ({ p, s }) => {
+      const hPath = (x, y, sc) => {
+        const w = 30 * sc;
+        const h = 28 * sc;
+        return `M ${f(x)} ${f(y + h * 0.72)} C ${f(x - w * 1.15)} ${f(y + h * 0.1)}, ${f(x - w * 0.85)} ${f(y - h * 0.82)}, ${f(x)} ${f(y - h * 0.25)} C ${f(x + w * 0.85)} ${f(y - h * 0.82)}, ${f(x + w * 1.15)} ${f(y + h * 0.1)}, ${f(x)} ${f(y + h * 0.72)} Z`;
+      };
+      return `
+        <circle cx="0" cy="0" r="42" fill="none" stroke="${s}" stroke-width="0.9" stroke-dasharray="3 4" opacity="0.45" />
+        <path d="${hPath(-5, 2, 1)}" fill="${p}" fill-opacity="0.15" stroke="${p}" stroke-width="1.65" />
+        <path d="${hPath(8, -4, 0.82)}" fill="none" stroke="${s}" stroke-width="1.35" />
+      `;
+    },
+  },
+
+  borboleta: {
+    label: 'Borboleta / Asas',
+    layer: 'aerial',
+    keywords: ['borboleta', 'asa', 'voo', 'metamorfose', 'casulo', 'mariposa', 'butterfly'],
+    render: ({ rng, p, s }) => {
+      const tilt = rr(rng, -12, 12);
+      const wing = (d) => `
+        <path d="M 0 -4 C ${d * 19} -38, ${d * 46} -22, ${d * 32} 4 Q ${d * 13} 8 0 2 Z" fill="${p}" fill-opacity="0.16" stroke="${p}" stroke-width="1.45" />
+        <path d="M 0 3 C ${d * 32} 9, ${d * 26} 35, ${d * 4} 20 Z" fill="${s}" fill-opacity="0.14" stroke="${p}" stroke-width="1.25" />
+      `;
+      return `
+        <g transform="rotate(${f(tilt)})">
+          ${wing(-1)}${wing(1)}
+          <line x1="0" y1="-11" x2="0" y2="15" stroke="${p}" stroke-width="1.9" stroke-linecap="round" />
+          <path d="M 0 -11 Q -8 -24 -13 -25 M 0 -11 Q 8 -24 13 -25" fill="none" stroke="${p}" stroke-width="1.05" stroke-linecap="round" />
+        </g>
+      `;
+    },
+  },
+
+  tempo: {
+    label: 'Tempo / Relógio',
+    layer: 'hero',
+    keywords: ['tempo', 'relogio', 'hora', 'instante', 'passado', 'futuro', 'eternidade', 'memoria', 'time', 'clock'],
+    render: ({ rng, p, s }) => {
+      const r = 34;
+      let ticks = '';
+      for (let i = 0; i < 12; i++) {
+        const a = (Math.PI * 2 * i) / 12;
+        ticks += `<line x1="${f(Math.cos(a) * (r - 5))}" y1="${f(Math.sin(a) * (r - 5))}" x2="${f(Math.cos(a) * r)}" y2="${f(Math.sin(a) * r)}" stroke="${p}" stroke-width="${i % 3 === 0 ? 1.6 : 0.9}" />`;
+      }
+      const a1 = rr(rng, 0, Math.PI * 2);
+      const a2 = rr(rng, 0, Math.PI * 2);
+      return `
+        <circle cx="0" cy="0" r="${r + 8}" fill="none" stroke="${s}" stroke-width="0.9" stroke-dasharray="3 4" opacity="0.5" />
+        <circle cx="0" cy="0" r="${r}" fill="${p}" fill-opacity="0.08" stroke="${p}" stroke-width="1.5" />
+        ${ticks}
+        <line x1="0" y1="0" x2="${f(Math.cos(a1) * 18)}" y2="${f(Math.sin(a1) * 18)}" stroke="${p}" stroke-width="2" stroke-linecap="round" />
+        <line x1="0" y1="0" x2="${f(Math.cos(a2) * 26)}" y2="${f(Math.sin(a2) * 26)}" stroke="${s}" stroke-width="1.35" stroke-linecap="round" />
+        <circle cx="0" cy="0" r="2.4" fill="${p}" />
+      `;
+    },
+  },
+
+  ampulheta: {
+    label: 'Ampulheta',
+    layer: 'hero',
+    keywords: ['ampulheta', 'areia', 'paciencia', 'espera', 'grao', 'hourglass'],
+    render: ({ p, s }) => `
+      <line x1="-22" y1="-34" x2="22" y2="-34" stroke="${p}" stroke-width="1.9" stroke-linecap="round" />
+      <line x1="-22" y1="34" x2="22" y2="34" stroke="${p}" stroke-width="1.9" stroke-linecap="round" />
+      <path d="M -16 -34 C -16 -12, -3 -5, -3 0 C -3 5, -16 12, -16 34 L 16 34 C 16 12, 3 5, 3 0 C 3 -5, 16 -12, 16 -34 Z" fill="${p}" fill-opacity="0.08" stroke="${p}" stroke-width="1.45" />
+      <path d="M -12 34 Q 0 20 12 34 Z" fill="${s}" fill-opacity="0.42" />
+      <line x1="0" y1="2" x2="0" y2="23" stroke="${s}" stroke-width="1" stroke-dasharray="2 3" />
+    `,
+  },
+
+  passaro: {
+    label: 'Pássaros',
+    layer: 'aerial',
+    keywords: ['passaro', 'ave', 'gaivota', 'pomba', 'liberdade', 'bando', 'bird'],
+    render: ({ p, s }) => {
+      const b = (x, y, sc, col) =>
+        `<path d="M ${f(x - 13 * sc)} ${f(y + 2)} Q ${f(x - 5 * sc)} ${f(y - 8 * sc)} ${f(x)} ${f(y)} Q ${f(x + 5 * sc)} ${f(y - 8 * sc)} ${f(x + 13 * sc)} ${f(y + 2)}" fill="none" stroke="${col}" stroke-width="1.6" stroke-linecap="round" />`;
+      return b(-16, -4, 1.05, p) + b(10, -14, 0.82, s) + b(20, 6, 0.7, p);
+    },
+  },
+
+  gato: {
+    label: 'Gato',
+    layer: 'hero',
+    keywords: ['gato', 'gata', 'felino', 'miado', 'telhado', 'cat'],
+    render: ({ p, s }) => `
+      <path d="M -13 34 L -13 6 C -13 -5, -9 -12, -8 -18 L -13 -30 L -3 -24 Q 0 -26 3 -24 L 13 -30 L 8 -18 C 11 -10, 13 2, 15 34 Z"
+            fill="${p}" fill-opacity="0.18" stroke="${p}" stroke-width="1.5" stroke-linejoin="round" />
+      <path d="M 14 32 Q 33 30 29 8 Q 27 -2 20 3" fill="none" stroke="${p}" stroke-width="1.9" stroke-linecap="round" />
+      <circle cx="-3.5" cy="-15" r="1.3" fill="${s}" />
+      <circle cx="3.5" cy="-15" r="1.3" fill="${s}" />
+    `,
+  },
+
+  peixe: {
+    label: 'Peixe / Baleia',
+    layer: 'hero',
+    keywords: ['peixe', 'baleia', 'cardume', 'profundo', 'mergulho', 'fish', 'whale'],
+    render: ({ p, s }) => `
+      <path d="M -34 0 Q -8 -22 22 -4 Q 34 -14 39 -16 Q 32 0 39 16 Q 34 14 22 4 Q -8 22 -34 0 Z"
+            fill="${p}" fill-opacity="0.16" stroke="${p}" stroke-width="1.5" stroke-linejoin="round" />
+      <circle cx="-18" cy="-3" r="1.9" fill="${p}" />
+      <circle cx="-41" cy="-11" r="2" fill="none" stroke="${s}" stroke-width="1" />
+      <circle cx="-45" cy="-20" r="1.3" fill="none" stroke="${s}" stroke-width="1" />
+    `,
+  },
+
+  barco: {
+    label: 'Barco / Vela',
+    layer: 'hero',
+    keywords: ['barco', 'navio', 'vela', 'navegar', 'porto', 'canoa', 'boat', 'ship'],
+    render: ({ p, s }) => `
+      <polygon points="-26,14 26,14 17,29 -17,29" fill="${p}" fill-opacity="0.16" stroke="${p}" stroke-width="1.45" stroke-linejoin="round" />
+      <line x1="0" y1="14" x2="0" y2="-30" stroke="${p}" stroke-width="1.5" />
+      <polygon points="2,-26 26,9 2,9" fill="${s}" fill-opacity="0.16" stroke="${s}" stroke-width="1.25" stroke-linejoin="round" />
+      <polygon points="-2,-20 -20,9 -2,9" fill="none" stroke="${p}" stroke-width="1.15" stroke-linejoin="round" />
+    `,
+  },
+
+  musica: {
+    label: 'Música / Canção',
+    layer: 'aerial',
+    keywords: ['musica', 'cancao', 'melodia', 'violao', 'som', 'nota', 'canto', 'ritmo', 'music'],
+    render: ({ p, s }) => `
+      <path d="M -42 9 Q -14 -7 9 7 T 42 -5" fill="none" stroke="${s}" stroke-width="0.95" opacity="0.5" />
+      <path d="M -42 16 Q -14 0 9 14 T 42 2" fill="none" stroke="${s}" stroke-width="0.95" opacity="0.35" />
+      <ellipse cx="-11" cy="12" rx="5" ry="3.6" transform="rotate(-20 -11 12)" fill="${p}" />
+      <ellipse cx="13" cy="5" rx="5" ry="3.6" transform="rotate(-20 13 5)" fill="${p}" />
+      <path d="M -6.5 12 L -6.5 -15 L 17.5 -22 L 17.5 5" fill="none" stroke="${p}" stroke-width="1.7" stroke-linejoin="round" />
+    `,
+  },
+
+  livro: {
+    label: 'Livro / Poesia',
+    layer: 'hero',
+    keywords: ['livro', 'poesia', 'poema', 'verso', 'pagina', 'leitura', 'carta', 'book'],
+    render: ({ p, s }) => `
+      <path d="M 0 -9 C -13 -18, -32 -16, -38 -10 L -38 22 C -28 16, -11 16, 0 24 C 11 16, 28 16, 38 22 L 38 -10 C 32 -16, 13 -18, 0 -9 Z"
+            fill="${p}" fill-opacity="0.12" stroke="${p}" stroke-width="1.45" stroke-linejoin="round" />
+      <line x1="0" y1="-9" x2="0" y2="24" stroke="${p}" stroke-width="1.35" />
+      <line x1="-27" y1="-2" x2="-9" y2="-1" stroke="${s}" stroke-width="1.05" />
+      <line x1="-27" y1="6" x2="-9" y2="7" stroke="${s}" stroke-width="1.05" />
+      <line x1="9" y1="-1" x2="27" y2="-2" stroke="${s}" stroke-width="1.05" />
+      <line x1="9" y1="7" x2="27" y2="6" stroke="${s}" stroke-width="1.05" />
+    `,
+  },
+
+  cafe: {
+    label: 'Café / Xícara',
+    layer: 'hero',
+    keywords: ['cafe', 'xicara', 'cha', 'pausa', 'tarde', 'coffee'],
+    render: ({ p, s }) => `
+      <path d="M -22 2 L 22 2 L 16 28 Q 0 35 -16 28 Z" fill="${p}" fill-opacity="0.14" stroke="${p}" stroke-width="1.5" stroke-linejoin="round" />
+      <path d="M 21 7 C 32 7, 32 21, 18 21" fill="none" stroke="${p}" stroke-width="1.5" />
+      <line x1="-26" y1="33" x2="26" y2="33" stroke="${s}" stroke-width="1.4" stroke-linecap="round" />
+      <path d="M -8 -5 Q -13 -16 -5 -26 M 4 -5 Q 0 -18 7 -29" fill="none" stroke="${s}" stroke-width="1.2" stroke-linecap="round" />
+    `,
+  },
+
+  fogo: {
+    label: 'Fogo / Vela',
+    layer: 'hero',
+    keywords: ['fogo', 'vela', 'chama', 'luz', 'brilho', 'fire', 'candle'],
+    render: ({ p, s }) => `
+      <circle cx="0" cy="-14" r="22" fill="none" stroke="${s}" stroke-width="0.9" stroke-dasharray="3 4" opacity="0.5" />
+      <path d="M 0 -30 C 13 -15, 11 0, 0 0 C -11 0, -13 -15, 0 -30 Z" fill="${p}" fill-opacity="0.22" stroke="${p}" stroke-width="1.45" />
+      <path d="M 0 -17 C 4.5 -9, 3.5 -2, 0 -2 C -3.5 -2, -4.5 -9, 0 -17 Z" fill="${s}" fill-opacity="0.45" />
+      <rect x="-10" y="4" width="20" height="30" rx="3" fill="${s}" fill-opacity="0.1" stroke="${p}" stroke-width="1.35" />
+    `,
+  },
+
+  olho: {
+    label: 'Olho / Olhar',
+    layer: 'hero',
+    keywords: ['olho', 'olhar', 'visao', 'espelho', 'alma', 'eye'],
+    render: ({ p, s }) => `
+      <path d="M -38 0 Q 0 -28 38 0 Q 0 28 -38 0 Z" fill="${p}" fill-opacity="0.08" stroke="${p}" stroke-width="1.5" />
+      <circle cx="0" cy="0" r="12.5" fill="${s}" fill-opacity="0.15" stroke="${p}" stroke-width="1.35" />
+      <circle cx="0" cy="0" r="4.5" fill="${p}" />
+      <line x1="0" y1="-21" x2="0" y2="-28" stroke="${s}" stroke-width="1.15" />
+      <line x1="-16" y1="-17" x2="-20" y2="-24" stroke="${s}" stroke-width="1.15" />
+      <line x1="16" y1="-17" x2="20" y2="-24" stroke="${s}" stroke-width="1.15" />
+    `,
+  },
+
+  bicicleta: {
+    label: 'Bicicleta',
+    layer: 'hero',
+    keywords: ['bicicleta', 'bike', 'pedal', 'passeio', 'roda', 'bicycle'],
+    render: ({ p, s }) => `
+      <circle cx="-22" cy="12" r="14.5" fill="none" stroke="${p}" stroke-width="1.5" />
+      <circle cx="22" cy="12" r="14.5" fill="none" stroke="${p}" stroke-width="1.5" />
+      <polyline points="-22,12 -5,-9 14,-9 22,12 -2,12 -5,-9" fill="none" stroke="${s}" stroke-width="1.4" stroke-linejoin="round" />
+      <line x1="14" y1="-9" x2="10" y2="-18" stroke="${p}" stroke-width="1.4" />
+      <line x1="7" y1="-18" x2="18" y2="-18" stroke="${p}" stroke-width="1.5" stroke-linecap="round" />
+      <line x1="-10" y1="-13" x2="-1" y2="-13" stroke="${p}" stroke-width="1.8" stroke-linecap="round" />
+    `,
+  },
+
+  guardachuva: {
+    label: 'Guarda-chuva',
+    layer: 'hero',
+    keywords: ['guarda-chuva', 'guardachuva', 'sombrinha', 'protecao', 'umbrella'],
+    render: ({ p, s }) => `
+      <g transform="rotate(-8)">
+        <path d="M -34 2 A 34 30 0 0 1 34 2 Q 22 -4 11 2 Q 0 -4 -11 2 Q -22 -4 -34 2 Z" fill="${p}" fill-opacity="0.16" stroke="${p}" stroke-width="1.5" />
+        <path d="M 0 -28 L 0 26 C 0 33, 11 33, 11 26" fill="none" stroke="${s}" stroke-width="1.6" stroke-linecap="round" />
+      </g>
+    `,
+  },
+
+  pena: {
+    label: 'Pena / Escrita',
+    layer: 'aerial',
+    keywords: ['pena', 'tinta', 'escrever', 'escrita', 'autor', 'rabisco', 'feather'],
+    render: ({ p, s }) => `
+      <g transform="rotate(24)">
+        <path d="M 0 32 L 0 -30 C 12 -22, 14 -2, 4 12 L 0 16 C -11 4, -12 -18, 0 -30" fill="${p}" fill-opacity="0.14" stroke="${p}" stroke-width="1.35" />
+        <circle cx="0" cy="38" r="2" fill="${s}" />
+      </g>
+    `,
+  },
+
+  folha: {
+    label: 'Folha / Outono',
+    layer: 'aerial',
+    keywords: ['folha', 'outono', 'verde', 'galho', 'leaf'],
+    render: ({ p, s }) => {
+      const leaf = (x, y, rot, col) =>
+        `<g transform="translate(${x},${y}) rotate(${rot})"><path d="M 0 -15 Q 13 0 0 15 Q -13 0 0 -15 Z" fill="${col}" fill-opacity="0.16" stroke="${col}" stroke-width="1.25" /><line x1="0" y1="-11" x2="0" y2="18" stroke="${col}" stroke-width="1" /></g>`;
+      return leaf(-11, -7, -22, p) + leaf(15, 9, 28, s);
+    },
+  },
+
+  maos: {
+    label: 'Encontro / Laço',
+    layer: 'hero',
+    keywords: ['encontro', 'abraco', 'mao', 'uniao', 'laco', 'juntos', 'conexao'],
+    render: ({ p, s }) => `
+      <circle cx="-13" cy="0" r="22" fill="${p}" fill-opacity="0.1" stroke="${p}" stroke-width="1.45" />
+      <circle cx="13" cy="0" r="22" fill="${s}" fill-opacity="0.1" stroke="${s}" stroke-width="1.45" />
+      <circle cx="0" cy="0" r="3.6" fill="${p}" opacity="0.7" />
+    `,
+  },
+
+  chave: {
+    label: 'Chave / Segredo',
+    layer: 'hero',
+    keywords: ['chave', 'segredo', 'fechadura', 'misterio', 'key'],
+    render: ({ p, s }) => `
+      <g transform="rotate(-28)">
+        <circle cx="-16" cy="0" r="11" fill="${p}" fill-opacity="0.14" stroke="${p}" stroke-width="1.5" />
+        <circle cx="-16" cy="0" r="4.5" fill="none" stroke="${s}" stroke-width="1.15" />
+        <line x1="-5" y1="0" x2="30" y2="0" stroke="${p}" stroke-width="1.7" stroke-linecap="round" />
+        <line x1="19" y1="0" x2="19" y2="9" stroke="${p}" stroke-width="1.6" />
+        <line x1="26" y1="0" x2="26" y2="7" stroke="${p}" stroke-width="1.6" />
+      </g>
+    `,
+  },
+
+  balao: {
+    label: 'Balão / Leveza',
+    layer: 'aerial',
+    keywords: ['balao', 'leve', 'leveza', 'subir', 'flutuar', 'sonhar', 'balloon'],
+    render: ({ p, s }) => `
+      <path d="M 0 11 C -20 4, -20 -26, 0 -32 C 20 -26, 20 4, 0 11 Z" fill="${p}" fill-opacity="0.16" stroke="${p}" stroke-width="1.4" />
+      <line x1="0" y1="-32" x2="0" y2="11" stroke="${s}" stroke-width="0.95" opacity="0.55" />
+      <path d="M 0 11 Q -4 22 2 33" fill="none" stroke="${s}" stroke-width="1.15" />
+      <rect x="-4.5" y="14" width="9" height="6.5" fill="none" stroke="${p}" stroke-width="1.15" />
+    `,
+  },
+
+  coroa: {
+    label: 'Coroa / Brilho',
+    layer: 'hero',
+    keywords: ['coroa', 'rei', 'rainha', 'nobre', 'realeza', 'crown'],
+    render: ({ p, s }) => `
+      <polygon points="-25,14 -29,-13 -12,2 0,-18 12,2 29,-13 25,14" fill="${p}" fill-opacity="0.15" stroke="${p}" stroke-width="1.5" stroke-linejoin="round" />
+      <line x1="-25" y1="20" x2="25" y2="20" stroke="${s}" stroke-width="1.4" />
+      <circle cx="0" cy="-22" r="2" fill="${s}" />
+    `,
+  },
+
+  ancora: {
+    label: 'Âncora / Firmeza',
+    layer: 'hero',
+    keywords: ['ancora', 'firmeza', 'seguro', 'calma', 'anchor'],
+    render: ({ p, s }) => `
+      <circle cx="0" cy="-25" r="5.5" fill="none" stroke="${p}" stroke-width="1.5" />
+      <line x1="0" y1="-19.5" x2="0" y2="25" stroke="${p}" stroke-width="1.7" />
+      <line x1="-13" y1="-9" x2="13" y2="-9" stroke="${s}" stroke-width="1.5" stroke-linecap="round" />
+      <path d="M -24 9 C -24 29, 24 29, 24 9" fill="none" stroke="${p}" stroke-width="1.7" stroke-linecap="round" />
+    `,
+  },
+};
+
+function renderAbstractFallback(rng, p, s) {
+  let out = '';
+  for (let i = 0; i < 3; i++) {
+    const dash = i === 1 ? ' stroke-dasharray="4 5"' : '';
+    out += `<circle cx="${f(200 + rr(rng, -35, 35))}" cy="${f(100 + rr(rng, -18, 18))}" r="${f(rr(rng, 20, 56))}" fill="none" stroke="${i % 2 === 0 ? p : s}" stroke-width="1.2"${dash} opacity="0.6" />`;
+  }
+  out += `<path d="M 48 ${f(rr(rng, 60, 140))} C 140 ${f(rr(rng, 30, 100))}, 260 ${f(rr(rng, 100, 170))}, 352 ${f(rr(rng, 60, 140))}" fill="none" stroke="${p}" stroke-width="1.5" />`;
+  return out + particles(rng, s, 9, 40, 360, 20, 180);
+}
+
+const STOPWORDS = new Set([
+  'e', 'ou', 'de', 'da', 'do', 'das', 'dos', 'em', 'na', 'no', 'nas', 'nos', 'com', 'um', 'uma', 'para', 'pra', 'a', 'o',
+]);
+
+function detectThemesFromInput(tagsInput) {
+  const rawPieces = Array.isArray(tagsInput)
+    ? tagsInput
+    : String(tagsInput || '').split(/[,;|]+/);
+
+  const words = [];
+  for (const piece of rawPieces) {
+    const norm = normalizeTextToken(piece);
+    if (!norm) continue;
+    words.push(norm);
+    for (const sub of norm.split(/\s+/)) {
+      if (sub && !STOPWORDS.has(sub)) {
+        words.push(sub);
+        words.push(singularizePt(sub));
+      }
+    }
+  }
+
+  const wordSet = new Set(words);
+  const found = [];
+  for (const [key, def] of Object.entries(THEMES)) {
+    if (wordSet.has(key)) {
+      found.push(key);
+      continue;
+    }
+    for (const kw of def.keywords) {
+      if (wordSet.has(kw) || wordSet.has(singularizePt(kw))) {
+        found.push(key);
+        break;
+      }
+    }
+  }
+  return found;
+}
+
+function generateComposableArt(tagsInput, seed = 1, p = '#D6A16B', s = '#95A39B') {
+  const uid = ++globalSvgCounter;
+  const rng = mulberry32(seed);
+  const detectedKeys = detectThemesFromInput(tagsInput);
+
+  if (detectedKeys.length === 0) {
+    return {
+      keys: [],
+      svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200" width="400" height="200" role="img" aria-hidden="true">${renderAbstractFallback(rng, p, s)}</svg>`,
+    };
+  }
+
+  const activeSet = new Set(detectedKeys);
+  const ctx = { rng, p, s, uid, activeSet };
+
+  const byLayer = {
+    sky: [],
+    atmosphere: [],
+    horizon_back: [],
+    horizon_mid: [],
+    horizon_front: [],
+    horizon_anchor: [],
+    hero: [],
+    aerial: [],
+  };
+  for (const k of detectedKeys) {
+    byLayer[THEMES[k].layer].push(k);
+  }
+
+  let svgContent = '';
+
+  // 1. Céu + Atmosfera + Horizonte em ordem exata de profundidade (fundo -> frente)
+  for (const layerName of ['sky', 'atmosphere', 'horizon_back', 'horizon_mid', 'horizon_front', 'horizon_anchor']) {
+    for (const k of byLayer[layerName]) {
+      svgContent += THEMES[k].render(ctx);
+    }
+  }
+
+  // 2. Separa heróis ancorados na água/casa dos heróis livres no centro
+  const heroes = [...byLayer.hero];
+  const aerials = [...byLayer.aerial];
+  const hasHorizon =
+    byLayer.horizon_back.length +
+    byLayer.horizon_mid.length +
+    byLayer.horizon_front.length +
+    byLayer.horizon_anchor.length > 0;
+
+  const anchoredDrawings = [];
+  const freeHeroes = [];
+
+  for (const k of heroes) {
+    if (k === 'barco' && activeSet.has('mar')) {
+      const bx = activeSet.has('estrada') ? 306 : rr(rng, 255, 315);
+      anchoredDrawings.push(`<g transform="translate(${f(bx)},132) scale(0.78)">${THEMES.barco.render(ctx)}</g>`);
+    } else if (k === 'peixe' && activeSet.has('mar')) {
+      const px = rr(rng, 130, 270);
+      anchoredDrawings.push(`<g transform="translate(${f(px)},134) rotate(-14) scale(0.72)">${THEMES.peixe.render(ctx)}</g>`);
+    } else if (k === 'gato' && activeSet.has('casa')) {
+      anchoredDrawings.push(`<g transform="translate(88,150) scale(0.58)">${THEMES.gato.render(ctx)}</g>`);
+    } else {
+      freeHeroes.push(k);
+    }
+  }
+
+  svgContent += anchoredDrawings.join('');
+
+  // 3. Distribui os heróis livres e elementos aéreos sem colisão
+  if (freeHeroes.length === 0 && aerials.length > 0 && anchoredDrawings.length === 0) {
+    const slots =
+      aerials.length === 1
+        ? [[200, 96, 1.0]]
+        : aerials.length === 2
+        ? [[142, 94, 0.9], [258, 90, 0.9]]
+        : aerials.map((_, i) => [95 + (210 * i) / (aerials.length - 1), i % 2 === 0 ? 84 : 100, 0.78]);
+    aerials.forEach((k, idx) => {
+      const [cx, cy, sc] = slots[idx];
+      svgContent += `<g transform="translate(${f(cx)},${f(cy)}) scale(${f(sc)})">${THEMES[k].render(ctx)}</g>`;
+    });
+  } else {
+    const baseY = hasHorizon ? 78 : 102;
+    const baseScale = hasHorizon ? 0.84 : 1.0;
+
+    const slots =
+      freeHeroes.length === 1
+        ? [[200, baseY, baseScale]]
+        : freeHeroes.length === 2
+        ? [[140, baseY + 2, baseScale * 0.86], [260, baseY - 2, baseScale * 0.86]]
+        : freeHeroes.length === 3
+        ? [[106, baseY + 4, baseScale * 0.74], [200, baseY - 4, baseScale * 0.76], [294, baseY + 4, baseScale * 0.74]]
+        : freeHeroes.map((_, i) => [
+            84 + (232 * i) / Math.max(1, freeHeroes.length - 1),
+            baseY + (i % 2 === 0 ? 4 : -4),
+            baseScale * 0.66,
+          ]);
+
+    freeHeroes.forEach((k, idx) => {
+      const [cx, cy, sc] = slots[idx];
+      svgContent += `<g transform="translate(${f(cx)},${f(cy)}) scale(${f(sc)})">${THEMES[k].render(ctx)}</g>`;
+    });
+
+    const aerialOffsets = [
+      [304, 48, 0.72],
+      [96, 50, 0.7],
+      [200, 36, 0.66],
+      [332, 92, 0.64],
+    ];
+    aerials.forEach((k, idx) => {
+      const [cx, cy, sc] = aerialOffsets[idx % aerialOffsets.length];
+      svgContent += `<g transform="translate(${f(cx)},${f(cy)}) scale(${f(sc)})">${THEMES[k].render(ctx)}</g>`;
+    });
+  }
+
+  svgContent += particles(rng, s, 4, 35, 365, 16, 172);
+  return {
+    keys: detectedKeys,
+    svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200" width="400" height="200" role="img" aria-hidden="true">${svgContent}</svg>`,
+  };
+}
+
+export function generatePoemArtSVG(tags, seed = 1, options = {}) {
+  const primary = options.accentColor || '#8C5A3C';
+  const secondary = options.secondaryColor || primary;
+  return generateComposableArt(tags, seed, primary, secondary).svg;
+}
+
+export function applyPoemCardStyle(cardEl, styleObj = {}, isDarkTheme = false) {
+  if (!cardEl) return;
+  const style = { ...DEFAULT_STYLE, ...(styleObj || {}) };
+
+  cardEl.classList.remove('font-serif', 'font-typewriter', 'font-modern', 'font-handwritten');
+  const validFont = FONT_OPTIONS.some((f) => f.id === style.fontFamily) ? style.fontFamily : 'serif';
+  cardEl.classList.add(`font-${validFont}`);
+
+  const bodyEl = cardEl.querySelector('.poem-body');
+  const titleEl = cardEl.querySelector('.poem-title');
+  const authorEl = cardEl.querySelector('.poem-author-line');
+  const notesEl = cardEl.querySelector('.poem-notes');
+
+  if (style.customColors) {
+    cardEl.style.backgroundColor = style.cardBg || DEFAULT_STYLE.cardBg;
+    cardEl.style.color = style.poemColor || DEFAULT_STYLE.poemColor;
+    if (bodyEl) bodyEl.style.color = style.poemColor || DEFAULT_STYLE.poemColor;
+    if (titleEl) titleEl.style.color = style.poemColor || DEFAULT_STYLE.poemColor;
+    if (authorEl) authorEl.style.color = style.authorColor || DEFAULT_STYLE.authorColor;
+    if (notesEl) notesEl.style.color = style.authorColor || DEFAULT_STYLE.authorColor;
+  } else {
+    cardEl.style.backgroundColor = '';
+    cardEl.style.color = '';
+    if (bodyEl) bodyEl.style.color = '';
+    if (titleEl) titleEl.style.color = '';
+    if (authorEl) authorEl.style.color = '';
+    if (notesEl) notesEl.style.color = '';
+  }
+
+  return {
+    accentColor: style.accentColor || (isDarkTheme ? '#D6A16B' : '#8C5A3C'),
+    secondaryColor: style.customColors
+      ? (style.authorColor || style.accentColor || '#8C5A3C')
+      : (isDarkTheme ? '#A99E8E' : '#8C5A3C'),
+  };
+}
+
+function svgToDataUri(svgString) {
+  const bytes = new TextEncoder().encode(svgString);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return 'data:image/svg+xml;base64,' + btoa(binary);
+}
+
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+export async function generateStoriesCardImage(poem, projectName, isDarkTheme) {
+  const stage = document.getElementById('story-capture-stage');
+  if (!stage) throw new Error('Container de Stories não encontrado.');
+
+  const style = { ...DEFAULT_STYLE, ...(poem.style || {}) };
+  const useCustom = Boolean(style.customColors);
+
+  const bg = useCustom ? (style.cardBg || '#FFFDF7') : (isDarkTheme ? '#1F1C18' : '#FFFDF7');
+  const poemColor = useCustom ? (style.poemColor || '#2A231B') : (isDarkTheme ? '#EDE4D5' : '#2A231B');
+  const authorColor = useCustom ? (style.authorColor || '#6E6254') : (isDarkTheme ? '#A99E8E' : '#6E6254');
+  const accentColor = style.accentColor || (isDarkTheme ? '#D6A16B' : '#8C5A3C');
+  const fontCss = getFontCss(style.fontFamily);
+
+  const svgStr = generatePoemArtSVG(poem.tags || [], poem.seed || 1, {
+    accentColor,
+    secondaryColor: authorColor,
+  });
+  const svgUri = svgToDataUri(svgStr);
+
+  // Ajusta o tamanho da fonte no poster 9:16 conforme extensão do poema
+  const bodyText = String(poem.body || '').trim();
+  const lineCount = bodyText.split('\n').length;
+  const charCount = bodyText.length;
+  let bodyFontSize = 16;
+  let lineHeight = 1.55;
+  if (charCount > 450 || lineCount > 16) {
+    bodyFontSize = 11.5;
+    lineHeight = 1.42;
+  } else if (charCount > 260 || lineCount > 11) {
+    bodyFontSize = 13.2;
+    lineHeight = 1.48;
+  } else if (charCount > 150 || lineCount > 7) {
+    bodyFontSize = 14.5;
+    lineHeight = 1.52;
+  }
+  if (style.fontFamily === 'handwritten') {
+    bodyFontSize += 2;
+  }
+
+  const authorText = [poem.author || 'Anônimo', poem.year ? `(${poem.year})` : '']
+    .filter(Boolean)
+    .join(' ');
+
+  stage.innerHTML = `
+    <div class="story-poster" id="story-poster-render" style="background-color:${bg}; color:${poemColor}; font-family:${fontCss}; border: 1px solid ${accentColor}33;">
+      <div class="story-poster-art">
+        <img id="story-svg-img" src="${svgUri}" alt="" width="308" height="155" />
+      </div>
+      <div class="story-poster-content">
+        ${poem.title ? `<h2 class="story-poster-title" style="color:${poemColor};">${escapeHtml(poem.title)}</h2>` : ''}
+        <p class="story-poster-body" style="color:${poemColor}; font-size:${bodyFontSize}px; line-height:${lineHeight};">${escapeHtml(bodyText)}</p>
+      </div>
+      <div class="story-poster-footer" style="border-top-color:${authorColor}44; color:${authorColor};">
+        <span class="story-poster-author">— ${escapeHtml(authorText)}</span>
+        <span class="story-poster-watermark">${escapeHtml(projectName || 'Poemas na Rua')}</span>
+      </div>
+    </div>
+  `;
+
+  const svgImg = document.getElementById('story-svg-img');
+  if (svgImg) {
+    await new Promise((resolve) => {
+      if (svgImg.complete) return resolve();
+      svgImg.onload = resolve;
+      svgImg.onerror = resolve;
+    });
+  }
+
+  if (document.fonts && document.fonts.ready) {
+    await document.fonts.ready;
+  }
+
+  const posterEl = document.getElementById('story-poster-render');
+  if (typeof window.html2canvas === 'function') {
+    const canvas = await window.html2canvas(posterEl, {
+      scale: 3, // 360x640 -> 1080x1920 (Full HD 9:16 Stories)
+      useCORS: true,
+      backgroundColor: bg,
+      logging: false,
+    });
+    const dataUrl = canvas.toDataURL('image/png');
+    stage.innerHTML = '';
+    return dataUrl;
+  }
+
+  throw new Error('Biblioteca html2canvas indisponível.');
+}
+"""
 
 
-### Código da PARTE 6 de 8
-
-# === INICIO PARTE 6 ===
 STATIC_FILES["app.js"] = r"""// Aplicação Pública - Poemas Urbanos via QR Code
 import { db, SITE_CONFIG } from './firebase_config.js';
 import {
@@ -2947,6 +3451,7 @@ const LS_DEVICE_TOKEN = 'poemas_device_token';
 const LS_COLLECTION = 'poemas_colecao';
 const LS_READER = 'poemas_reader';
 const LS_FLOOD_HISTORY = 'poemas_comment_history';
+const LS_IGNORE_VIEWS = 'poemas_ignore_views';
 
 // Estado em memória
 let currentPoem = null;
@@ -3280,6 +3785,7 @@ async function handleUsernameSubmit(e) {
         authorizedTokens: [deviceToken],
         foundPoems: localCodes,
         shadowbanned: false,
+        ignoreViews: false,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -3297,7 +3803,6 @@ async function handleUsernameSubmit(e) {
       const tokens = Array.isArray(data.authorizedTokens) ? data.authorizedTokens : [];
 
       if (tokens.includes(deviceToken)) {
-        // Este mesmo aparelho já estava autorizado para este nome!
         const existingLocal = getActiveReader();
         const savedPin = existingLocal && existingLocal.usernameKey === usernameKey ? existingLocal.pin : '';
         setActiveReader({ usernameKey, displayName: data.displayName || displayName, pin: savedPin });
@@ -3306,7 +3811,6 @@ async function handleUsernameSubmit(e) {
         showToast(`Bem-vindo de volta, ${data.displayName || displayName}!`, 'success');
         await executePendingReaderAction();
       } else {
-        // Nome já existe em outro aparelho -> solicita PIN de 4 dígitos
         pendingVerifyUsername = usernameKey;
         pendingVerifySnapData = data;
         document.getElementById('pin-verify-username').textContent = data.displayName || displayName;
@@ -3725,7 +4229,6 @@ function evaluateCommentSpam(text) {
   const raw = String(text || '').trim();
   const normalized = normalizeTextToken(raw);
 
-  // 1. Filtro contra links (http, www, .com, encurtadores, etc.)
   const linkPatterns = [
     /https?:\/\//i,
     /www\./i,
@@ -3740,7 +4243,6 @@ function evaluateCommentSpam(text) {
     }
   }
 
-  // 2. Filtro contra flood e mensagens repetidas rápidas
   const now = Date.now();
   let history = [];
   try {
@@ -3761,7 +4263,6 @@ function evaluateCommentSpam(text) {
     return { blocked: true, reason: 'auto_flood' };
   }
 
-  // 3. Filtro contra lista configurável de palavrões/ofensas em português
   const padded = ` ${normalized.replace(/[^a-z0-9]+/g, ' ')} `;
   for (const badWord of SPAM_CONFIG.profanityList) {
     const cleanBad = normalizeTextToken(badWord);
@@ -3809,8 +4310,6 @@ async function loadComments(poemId) {
       return tb - ta;
     });
 
-    // Shadowban silencioso: oculta comentários bloqueados para terceiros,
-    // mas mantém normalmente visível para o aparelho/perfil do autor.
     const visibleItems = items.filter((c) => {
       if (!c.shadowbanned) return true;
       const sameUser = reader && c.usernameKey === reader.usernameKey;
@@ -3895,7 +4394,6 @@ async function submitCommentText(rawText) {
     let shadowbanned = spamResult.blocked;
     let shadowbanReason = spamResult.reason;
 
-    // Checa também se o usuário já foi marcado com shadowban pelo administrador
     try {
       const readerSnap = await getDoc(doc(db, 'readers', reader.usernameKey));
       if (readerSnap.exists() && readerSnap.data().shadowbanned === true) {
@@ -3921,7 +4419,6 @@ async function submitCommentText(rawText) {
     recordFloodHistory(text);
     input.value = '';
     document.getElementById('comment-char-count').textContent = '0 / 600';
-    // Sem avisar o usuário caso tenha caído no shadowban
     showToast('Comentário publicado!', 'success');
     await loadComments(currentPoem.code);
   } catch (err) {
@@ -3979,6 +4476,28 @@ async function handleReportSubmit(e) {
 // ============================================================================
 // CARREGAMENTO DE POEMA ÚNICO E ROTEAMENTO INICIAL
 // ============================================================================
+async function maybeIncrementPoemView(poemRef, poemCode) {
+  const sessionViewKey = `poema_visto_${poemCode}`;
+  if (sessionStorage.getItem(sessionViewKey)) return;
+
+  // 1. Flag local do navegador (útil para testes do admin mesmo sem usuário logado)
+  if (localStorage.getItem(LS_IGNORE_VIEWS) === '1') return;
+
+  // 2. Flag ignoreViews do leitor ativo no Firestore
+  const reader = getActiveReader();
+  if (reader && SITE_CONFIG.isConfigured) {
+    try {
+      const readerSnap = await getDoc(doc(db, 'readers', reader.usernameKey));
+      if (readerSnap.exists() && readerSnap.data().ignoreViews === true) {
+        return;
+      }
+    } catch (e) {}
+  }
+
+  sessionStorage.setItem(sessionViewKey, '1');
+  updateDoc(poemRef, { views: increment(1) }).catch(() => {});
+}
+
 async function loadSinglePoem(code) {
   showOnlyView('view-loading');
 
@@ -4003,13 +4522,8 @@ async function loadSinglePoem(code) {
     renderPoemCard(currentPoem);
     showOnlyView('view-poem');
 
-    // Registra na coleção pessoal e contabiliza visualização única por sessão
     await recordFoundPoem(currentPoem.code);
-    const sessionViewKey = `poema_visto_${currentPoem.code}`;
-    if (!sessionStorage.getItem(sessionViewKey)) {
-      sessionStorage.setItem(sessionViewKey, '1');
-      updateDoc(poemRef, { views: increment(1) }).catch(() => {});
-    }
+    await maybeIncrementPoemView(poemRef, currentPoem.code);
 
     await Promise.all([loadRatings(currentPoem.code), loadComments(currentPoem.code)]);
   } catch (err) {
@@ -4156,11 +4670,8 @@ async function bootstrap() {
 
 bootstrap();
 """
-# === FIM PARTE 6 ===
-
-### Código da PARTE 7 de 8
-
-# === INICIO PARTE 7 ===
+# === FIM ETAPA 2 DE 3 ===
+# === INICIO ETAPA 3 DE 3 ===
 STATIC_FILES["admin.js"] = r"""// Painel Administrativo Oculto (100% Online via Firebase Auth + Firestore)
 import { db, auth, SITE_CONFIG } from './firebase_config.js';
 import {
@@ -4196,19 +4707,262 @@ import {
 let showToast = (msg) => alert(msg);
 let isDarkTheme = () => false;
 
+const LS_IGNORE_VIEWS = 'poemas_ignore_views';
+
 let allPoems = [];
 let allComments = [];
 let allReports = [];
 let allReaders = [];
+let allDbTemplates = [];
 
 let editingCode = null;
 let currentSeed = Math.floor(1 + Math.random() * 999999);
 let importRows = [];
 let sqliteDbInstance = null;
 let pdfSelectionState = new Map(); // code -> { selected: bool, copies: number }
+let currentTemplateId = 'default_classic';
+
+const tableSortState = {
+  poems: { key: 'status', dir: 'desc' },
+  stats: { key: 'views', dir: 'desc' },
+  readers: { key: 'found', dir: 'desc' },
+};
 
 const CODE_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
 
+// ============================================================================
+// MODELOS INICIAIS DE ETIQUETAS (FALLBACK QUANDO FIRESTORE ESTIVER VAZIO)
+// ============================================================================
+const DEFAULT_STICKER_TEMPLATES = [
+  {
+    id: 'default_classic',
+    isDefault: true,
+    name: 'Clássico Papel',
+    widthMm: 55,
+    heightMm: 35,
+    html: `<div class="sticker classic">
+  <div class="qr-box">{{QR_SVG}}</div>
+  <div class="info">
+    <div class="kicker">{{PROJECT_NAME}}</div>
+    <div class="title">{{TITLE}}</div>
+    <div class="author">{{AUTHOR}}</div>
+    <div class="cta">Aponte a câmera · #{{CODE}}</div>
+  </div>
+</div>`,
+    css: `.sticker.classic {
+  width: 100%;
+  height: 100%;
+  background: #fdf8ec;
+  color: #261e16;
+  border: 0.4mm solid #8c5a3c;
+  padding: 2.5mm;
+  display: flex;
+  align-items: center;
+  gap: 2.8mm;
+  font-family: 'Cormorant Garamond', Georgia, serif;
+}
+.sticker.classic .qr-box {
+  width: 24mm;
+  height: 24mm;
+  flex-shrink: 0;
+}
+.sticker.classic .info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6mm;
+}
+.sticker.classic .kicker {
+  font-family: 'Plus Jakarta Sans', sans-serif;
+  font-size: 5.5pt;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: #8c5a3c;
+}
+.sticker.classic .title {
+  font-size: 8.5pt;
+  font-weight: 700;
+  line-height: 1.1;
+}
+.sticker.classic .title:empty { display: none; }
+.sticker.classic .author {
+  font-size: 7.2pt;
+  font-style: italic;
+  color: #5a4c3e;
+}
+.sticker.classic .cta {
+  margin-top: auto;
+  font-family: 'Courier Prime', monospace;
+  font-size: 5.5pt;
+  color: #6b5b4b;
+}`,
+  },
+  {
+    id: 'default_antiscam',
+    isDefault: true,
+    name: 'Anti-Golpe (Transparente)',
+    widthMm: 60,
+    heightMm: 38,
+    html: `<div class="sticker antiscam">
+  <div class="top-bar">POESIA URBANA · SEM CADASTRO OU APP</div>
+  <div class="main-row">
+    <div class="qr-box">{{QR_SVG}}</div>
+    <div class="copy">
+      <div class="headline">Leia um poema encontrado na rua</div>
+      <div class="url">{{SHORT_URL}}</div>
+      <div class="trust">Link público seguro · {{PROJECT_NAME}} · #{{CODE}}</div>
+    </div>
+  </div>
+</div>`,
+    css: `.sticker.antiscam {
+  width: 100%;
+  height: 100%;
+  background: #ffffff;
+  color: #141414;
+  border: 0.45mm solid #141414;
+  display: flex;
+  flex-direction: column;
+  font-family: 'Plus Jakarta Sans', sans-serif;
+}
+.sticker.antiscam .top-bar {
+  background: #141414;
+  color: #ffffff;
+  font-size: 5.3pt;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-align: center;
+  padding: 1.1mm 2mm;
+}
+.sticker.antiscam .main-row {
+  flex: 1;
+  padding: 2.2mm 2.6mm;
+  display: flex;
+  align-items: center;
+  gap: 2.6mm;
+}
+.sticker.antiscam .qr-box {
+  width: 24mm;
+  height: 24mm;
+  flex-shrink: 0;
+  border: 0.25mm solid #d4d4d4;
+}
+.sticker.antiscam .copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1.1mm;
+}
+.sticker.antiscam .headline {
+  font-size: 8pt;
+  font-weight: 700;
+  line-height: 1.15;
+}
+.sticker.antiscam .url {
+  font-family: 'Courier Prime', monospace;
+  font-size: 5.4pt;
+  line-height: 1.25;
+  word-break: break-all;
+  background: #f2f2f2;
+  padding: 0.8mm 1.1mm;
+  border-radius: 0.8mm;
+}
+.sticker.antiscam .trust {
+  font-size: 5.2pt;
+  color: #555555;
+}`,
+  },
+  {
+    id: 'default_sincere',
+    isDefault: true,
+    name: 'Autor Sincero',
+    widthMm: 58,
+    heightMm: 36,
+    html: `<div class="sticker sincere">
+  <div class="qr-box">{{QR_SVG}}</div>
+  <div class="note">
+    <div class="quote">"Fiz este projeto pois eu mesmo não leio poemas, mas acho que as pessoas deveriam ler mais poemas."</div>
+    <div class="bottom">
+      <span class="brand">{{PROJECT_NAME}}</span>
+      <span class="code">#{{CODE}}</span>
+    </div>
+  </div>
+</div>`,
+    css: `.sticker.sincere {
+  width: 100%;
+  height: 100%;
+  background: #f6efe0;
+  color: #241d15;
+  border: 0.35mm dashed #6e5944;
+  padding: 2.5mm;
+  display: flex;
+  align-items: center;
+  gap: 2.6mm;
+  font-family: 'Courier Prime', monospace;
+}
+.sticker.sincere .qr-box {
+  width: 24mm;
+  height: 24mm;
+  flex-shrink: 0;
+}
+.sticker.sincere .note {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+.sticker.sincere .quote {
+  font-family: 'Caveat', cursive;
+  font-size: 9pt;
+  line-height: 1.08;
+  color: #2d2217;
+}
+.sticker.sincere .bottom {
+  border-top: 0.25mm solid rgba(36, 29, 21, 0.25);
+  padding-top: 1mm;
+  display: flex;
+  justify-content: space-between;
+  font-size: 5.2pt;
+  color: #6e5944;
+}`,
+  },
+];
+
+const STICKER_AI_PROMPT = `Atue como designer gráfico especialista em impressão térmica e adesivos urbanos para o projeto "Poemas de Rua".
+
+Crie um novo modelo de etiqueta (adesivo com QR Code) em HTML + CSS puro para ser colado em postes, muros e pontos de ônibus.
+
+VARIÁVEIS OBRIGATÓRIAS / DISPONÍVEIS (use exatamente com chaves duplas):
+- {{QR_SVG}} -> SVG vetorial do QR Code (coloque dentro de um container com largura e altura quadradas mínimas de 20mm x 20mm para garantir leitura rápida no celular).
+- {{CODE}} -> Código curto do poema (ex: fn7mwv).
+- {{TITLE}} -> Título do poema (pode vir vazio! Use .classe:empty { display: none; } no CSS).
+- {{AUTHOR}} -> Nome do autor.
+- {{YEAR}} -> Ano do poema (pode vir vazio!).
+- {{NOTES}} -> Local/observação (pode vir vazio!).
+- {{URL}} -> URL completa do QR.
+- {{SHORT_URL}} -> URL curta sem https:// (ótimo para passar confiança anti-golpe).
+- {{PROJECT_NAME}} -> Nome do projeto.
+
+LIMITES FÍSICOS E REGRAS DE CSS PARA IMPRESSÃO:
+1. Dimensão física recomendada do adesivo: entre 45mm x 30mm e 65mm x 42mm (informe a largura e altura em mm sugeridas).
+2. O elemento raiz do HTML deve ser uma única <div class="sticker meu-estilo"> com width: 100%; height: 100%; box-sizing: border-box;.
+3. Use unidades físicas em mm para espaçamentos/tamanhos e pt para fontes (nunca use fontes menores que 5.2pt).
+4. Alto contraste para leitura em rua (sol/sombra) e sem position: fixed.
+5. Fontes já carregadas na página de impressão: 'Cormorant Garamond', 'Courier Prime', 'Plus Jakarta Sans', 'Caveat'.
+6. Não inclua tags <html>, <head> ou <body>.
+
+FORMATO DE RESPOSTA:
+Entregue dois blocos separados prontos para colar no painel:
+1) Bloco HTML da Etiqueta
+2) Bloco CSS da Etiqueta (e informe as medidas sugeridas em mm).`;
+
+// ============================================================================
+// UTILITÁRIOS
+// ============================================================================
 function escapeHtml(str) {
   return String(str || '')
     .replace(/&/g, '&amp;')
@@ -4242,6 +4996,65 @@ function toMs(val) {
   if (typeof val === 'number') return val;
   if (typeof val.toMillis === 'function') return val.toMillis();
   return 0;
+}
+
+function isBrowserViewsIgnored() {
+  return localStorage.getItem(LS_IGNORE_VIEWS) === '1';
+}
+
+function toggleBrowserViewsIgnored() {
+  const next = !isBrowserViewsIgnored();
+  if (next) {
+    localStorage.setItem(LS_IGNORE_VIEWS, '1');
+    showToast('Views deste navegador serão ignoradas nos testes!', 'success');
+  } else {
+    localStorage.removeItem(LS_IGNORE_VIEWS);
+    showToast('Contagem de views deste navegador reativada.', 'info');
+  }
+  syncIgnoreBrowserButtonsUI();
+}
+
+function syncIgnoreBrowserButtonsUI() {
+  const ignored = isBrowserViewsIgnored();
+  ['btn-topbar-ignore-views', 'btn-readers-ignore-views'].forEach((id) => {
+    const btn = document.getElementById(id);
+    if (!btn) return;
+    btn.classList.toggle('btn-ignore-active', ignored);
+    if (id === 'btn-topbar-ignore-views') {
+      btn.textContent = ignored
+        ? 'Views deste navegador: BLOQUEADAS'
+        : 'Não contar views deste navegador';
+    } else {
+      btn.textContent = ignored
+        ? 'Views deste meu navegador: BLOQUEADAS (Clique para reativar)'
+        : 'Não contar views deste meu navegador';
+    }
+  });
+}
+
+function toggleSortState(tableKey, sortKey) {
+  const cur = tableSortState[tableKey];
+  if (cur.key === sortKey) {
+    cur.dir = cur.dir === 'asc' ? 'desc' : 'asc';
+  } else {
+    cur.key = sortKey;
+    cur.dir = sortKey === 'views' || sortKey === 'comments' || sortKey === 'found' || sortKey === 'status' ? 'desc' : 'asc';
+  }
+}
+
+function updateSortIndicators(tableSelector, sortState) {
+  const headers = document.querySelectorAll(`${tableSelector} th.sortable`);
+  headers.forEach((th) => {
+    const ind = th.querySelector('.sort-ind');
+    if (!ind) return;
+    if (th.dataset.sortKey === sortState.key) {
+      th.classList.add('sort-active');
+      ind.textContent = sortState.dir === 'asc' ? '▲' : '▼';
+    } else {
+      th.classList.remove('sort-active');
+      ind.textContent = '↕';
+    }
+  });
 }
 
 // ============================================================================
@@ -4338,6 +5151,13 @@ function renderAdminShell(root, user, emailWarning) {
       ? SITE_CONFIG.baseUrl
       : `${window.location.origin}${window.location.pathname}`;
 
+  const quickTags = [
+    'borboleta', 'amor', 'noite', 'sol', 'estrelas', 'chuva',
+    'mar', 'montanha', 'cidade', 'estrada', 'casa', 'farol',
+    'arvore', 'flor', 'tempo', 'barco', 'peixe', 'gato',
+    'livro', 'cafe', 'musica',
+  ];
+
   root.innerHTML = `
     <div class="admin-shell">
       <div class="admin-topbar">
@@ -4347,6 +5167,7 @@ function renderAdminShell(root, user, emailWarning) {
           ${emailWarning ? `<p class="form-msg error" style="margin-top:0.45rem;">${escapeHtml(emailWarning)}</p>` : ''}
         </div>
         <div class="inline-row">
+          <button type="button" id="btn-topbar-ignore-views" class="btn-ghost btn-sm"></button>
           <button type="button" id="btn-admin-refresh" class="btn-secondary btn-sm">Atualizar dados</button>
           <button type="button" id="btn-admin-logout" class="btn-ghost btn-sm danger-text">Sair</button>
         </div>
@@ -4400,17 +5221,10 @@ function renderAdminShell(root, user, emailWarning) {
               </div>
 
               <div class="form-group">
-                <label for="adm-tags" class="field-label">Tags (ocultas ao leitor — usadas na arte SVG)</label>
-                <input type="text" id="adm-tags" class="text-input" placeholder="Ex.: borboleta, noite, amor" />
+                <label for="adm-tags" class="field-label">Tags (ocultas ao leitor — usadas na arte SVG V2)</label>
+                <input type="text" id="adm-tags" class="text-input" placeholder="Ex.: mar, montanha, barco, noite" />
                 <div class="tag-suggestions">
-                  <button type="button" class="tag-chip" data-tag="borboleta">borboleta</button>
-                  <button type="button" class="tag-chip" data-tag="amor">amor</button>
-                  <button type="button" class="tag-chip" data-tag="noite">noite</button>
-                  <button type="button" class="tag-chip" data-tag="lua">lua</button>
-                  <button type="button" class="tag-chip" data-tag="mar">mar</button>
-                  <button type="button" class="tag-chip" data-tag="flor">flor</button>
-                  <button type="button" class="tag-chip" data-tag="tempo">tempo</button>
-                  <button type="button" class="tag-chip" data-tag="cidade">cidade</button>
+                  ${quickTags.map((t) => `<button type="button" class="tag-chip" data-tag="${t}">${t}</button>`).join('')}
                 </div>
               </div>
 
@@ -4500,13 +5314,14 @@ function renderAdminShell(root, user, emailWarning) {
             <input type="search" id="adm-poems-search" class="text-input" style="max-width:260px;" placeholder="Buscar código, título ou tag..." />
           </div>
           <div class="admin-table-wrap">
-            <table class="admin-table">
+            <table id="adm-poems-table" class="admin-table">
               <thead>
                 <tr>
-                  <th>Código</th>
-                  <th>Poema / Autor</th>
-                  <th>Tags (ocultas)</th>
-                  <th>Views</th>
+                  <th class="sortable" data-sort-table="poems" data-sort-key="code">Código <span class="sort-ind">↕</span></th>
+                  <th class="sortable" data-sort-table="poems" data-sort-key="title">Poema / Autor <span class="sort-ind">↕</span></th>
+                  <th class="sortable" data-sort-table="poems" data-sort-key="tags">Tags (ocultas) <span class="sort-ind">↕</span></th>
+                  <th class="sortable" data-sort-table="poems" data-sort-key="status">Status / Data <span class="sort-ind">↕</span></th>
+                  <th class="sortable" data-sort-table="poems" data-sort-key="views">Views <span class="sort-ind">↕</span></th>
                   <th>Ações</th>
                 </tr>
               </thead>
@@ -4535,7 +5350,6 @@ function renderAdminShell(root, user, emailWarning) {
             <button type="button" id="btn-download-json-sample" class="btn-ghost btn-sm">Baixar modelo .json</button>
           </div>
 
-          <!-- Mapeamento de colunas para SQLite (.db) -->
           <div id="sqlite-mapper-box" class="hidden" style="margin-top:1rem; padding:1rem; border-radius:12px; background:var(--bg-surface); border:1px solid var(--border);">
             <h3 class="section-subtitle" style="font-size:1.1rem; margin-bottom:0.65rem;">Mapeamento de Colunas SQLite</h3>
             <div class="admin-form-grid cols-3">
@@ -4574,7 +5388,6 @@ function renderAdminShell(root, user, emailWarning) {
             </div>
           </div>
 
-          <!-- Preview da Importação -->
           <div id="import-preview-box" class="hidden" style="margin-top:1.1rem;">
             <div class="interaction-header">
               <h3 class="section-subtitle">Pré-visualização (<span id="import-count-label">0</span> poemas encontrados)</h3>
@@ -4621,12 +5434,20 @@ function renderAdminShell(root, user, emailWarning) {
         </div>
       </section>
 
-      <!-- ABA 3: GERADOR DE PDF QR -->
+      <!-- ABA 3: GERADOR DE PDF QR + ETIQUETAS HTML CUSTOMIZADAS -->
       <section id="tab-pdf" class="admin-panel hidden">
         <div class="admin-grid-2">
           <div class="admin-card">
             <h2 class="section-subtitle" style="margin-bottom:0.85rem;">Configurações da Folha e Adesivos</h2>
             <div class="admin-form-grid">
+              <div class="form-group">
+                <label for="pdf-render-mode" class="field-label">Modo de Geração</label>
+                <select id="pdf-render-mode" class="select-input">
+                  <option value="simple">Grade Simples (jsPDF — download direto)</option>
+                  <option value="html">Etiqueta HTML Customizada — Imprimir / Salvar PDF</option>
+                </select>
+              </div>
+
               <div class="form-group">
                 <label for="pdf-base-url" class="field-label">URL base do site (destino dos QR Codes)</label>
                 <input type="url" id="pdf-base-url" class="text-input" value="${escapeHtml(defaultBaseUrl)}" />
@@ -4638,34 +5459,108 @@ function renderAdminShell(root, user, emailWarning) {
                   <select id="pdf-paper" class="select-input">${paperOptionsHtml}</select>
                 </div>
                 <div class="form-group">
-                  <label for="pdf-qr-size" class="field-label">Tamanho físico do QR (mm)</label>
-                  <input type="number" id="pdf-qr-size" class="text-input" min="15" max="100" step="1" value="30" />
-                </div>
-              </div>
-
-              <div class="admin-form-grid cols-3">
-                <div class="form-group">
-                  <label for="pdf-padding" class="field-label">Borda interna (mm)</label>
-                  <input type="number" id="pdf-padding" class="text-input" min="1" max="15" step="0.5" value="3" />
-                </div>
-                <div class="form-group">
-                  <label for="pdf-gap" class="field-label">Espaçamento (mm)</label>
-                  <input type="number" id="pdf-gap" class="text-input" min="0" max="20" step="0.5" value="4" />
-                </div>
-                <div class="form-group">
                   <label for="pdf-margin" class="field-label">Margem folha (mm)</label>
                   <input type="number" id="pdf-margin" class="text-input" min="4" max="25" step="1" value="10" />
                 </div>
               </div>
 
-              <div class="form-group">
-                <label for="pdf-label-mode" class="field-label">Micro-identificação abaixo do QR</label>
-                <select id="pdf-label-mode" class="select-input">
-                  <option value="code_title">Código + Título curto (recomendado)</option>
-                  <option value="code">Apenas micro-código (#k7m2x9)</option>
-                  <option value="title">Apenas título minúsculo</option>
-                  <option value="none">Nenhuma (somente o QR Code)</option>
-                </select>
+              <!-- Opções do modo Grade Simples (jsPDF) -->
+              <div id="pdf-simple-options" class="admin-form-grid">
+                <div class="admin-form-grid cols-3">
+                  <div class="form-group">
+                    <label for="pdf-qr-size" class="field-label">Tamanho QR (mm)</label>
+                    <input type="number" id="pdf-qr-size" class="text-input" min="15" max="100" step="1" value="30" />
+                  </div>
+                  <div class="form-group">
+                    <label for="pdf-padding" class="field-label">Borda interna (mm)</label>
+                    <input type="number" id="pdf-padding" class="text-input" min="1" max="15" step="0.5" value="3" />
+                  </div>
+                  <div class="form-group">
+                    <label for="pdf-gap" class="field-label">Espaçamento (mm)</label>
+                    <input type="number" id="pdf-gap" class="text-input" min="0" max="20" step="0.5" value="4" />
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label for="pdf-label-mode" class="field-label">Micro-identificação abaixo do QR</label>
+                  <select id="pdf-label-mode" class="select-input">
+                    <option value="code_title">Código + Título curto (recomendado)</option>
+                    <option value="code">Apenas micro-código (#k7m2x9)</option>
+                    <option value="title">Apenas título minúsculo</option>
+                    <option value="none">Nenhuma (somente o QR Code)</option>
+                  </select>
+                </div>
+              </div>
+
+              <!-- Opções do modo Etiqueta HTML Customizada -->
+              <div id="pdf-html-options" class="admin-form-grid hidden">
+                <div class="admin-form-grid cols-3">
+                  <div class="form-group">
+                    <label for="pdf-html-width" class="field-label">Largura etiqueta (mm)</label>
+                    <input type="number" id="pdf-html-width" class="text-input" min="20" max="195" step="1" value="55" />
+                  </div>
+                  <div class="form-group">
+                    <label for="pdf-html-height" class="field-label">Altura (mm, 0=auto)</label>
+                    <input type="number" id="pdf-html-height" class="text-input" min="0" max="260" step="1" value="35" />
+                  </div>
+                  <div class="form-group">
+                    <label for="pdf-html-gap" class="field-label">Espaçamento (mm)</label>
+                    <input type="number" id="pdf-html-gap" class="text-input" min="0" max="20" step="0.5" value="4" />
+                  </div>
+                </div>
+
+                <div class="tpl-editor-box">
+                  <div class="interaction-header" style="margin-bottom:0.5rem;">
+                    <label for="tpl-select" class="field-label">Modelo de Etiqueta (Firestore: sticker_templates)</label>
+                    <div class="inline-row">
+                      <button type="button" id="btn-tpl-new" class="btn-ghost btn-sm">Novo</button>
+                      <button type="button" id="btn-tpl-save" class="btn-secondary btn-sm">Salvar no Banco</button>
+                      <button type="button" id="btn-tpl-save-copy" class="btn-ghost btn-sm">Salvar Cópia</button>
+                      <button type="button" id="btn-tpl-delete" class="btn-ghost btn-sm danger-text">Excluir</button>
+                    </div>
+                  </div>
+
+                  <div class="admin-form-grid cols-2" style="margin-bottom:0.65rem;">
+                    <div class="form-group">
+                      <select id="tpl-select" class="select-input"></select>
+                    </div>
+                    <div class="form-group">
+                      <input type="text" id="tpl-name" class="text-input" placeholder="Nome do modelo" maxlength="80" />
+                    </div>
+                  </div>
+
+                  <p class="muted-small" style="margin-bottom:0.5rem;">
+                    Variáveis: <code>{{QR_SVG}}</code> <code>{{CODE}}</code> <code>{{TITLE}}</code> <code>{{AUTHOR}}</code> <code>{{YEAR}}</code> <code>{{NOTES}}</code> <code>{{URL}}</code> <code>{{SHORT_URL}}</code> <code>{{PROJECT_NAME}}</code>
+                  </p>
+
+                  <div class="form-group" style="margin-bottom:0.6rem;">
+                    <label for="tpl-html" class="field-label">HTML da Etiqueta</label>
+                    <textarea id="tpl-html" class="comment-textarea code-textarea" rows="6"></textarea>
+                  </div>
+
+                  <div class="form-group" style="margin-bottom:0.7rem;">
+                    <label for="tpl-css" class="field-label">CSS da Etiqueta</label>
+                    <textarea id="tpl-css" class="comment-textarea code-textarea" rows="7"></textarea>
+                  </div>
+
+                  <div class="form-group" style="margin-bottom:0.7rem;">
+                    <span class="field-label">Pré-visualização da Etiqueta (escala real aproximada)</span>
+                    <iframe id="tpl-live-preview" class="tpl-preview-frame" sandbox="" title="Prévia da etiqueta HTML"></iframe>
+                  </div>
+
+                  <div class="prompt-box">
+                    <div class="interaction-header" style="margin-bottom:0.35rem;">
+                      <span class="field-label">Criar novos estilos com outra IA</span>
+                      <button type="button" id="btn-copy-sticker-prompt" class="btn-secondary btn-sm">
+                        Copiar Prompt para outra IA criar estilos
+                      </button>
+                    </div>
+                    <details>
+                      <summary class="muted-small" style="cursor:pointer;">Visualizar texto do prompt embutido</summary>
+                      <textarea class="comment-textarea code-textarea" rows="7" readonly style="margin-top:0.45rem; font-size:0.78rem;">${escapeHtml(STICKER_AI_PROMPT)}</textarea>
+                    </details>
+                  </div>
+                </div>
               </div>
 
               <label class="inline-row" style="cursor:pointer;">
@@ -4723,14 +5618,14 @@ function renderAdminShell(root, user, emailWarning) {
         <div class="admin-grid-2" style="margin-top:1.1rem;">
           <div class="admin-card">
             <h2 class="section-subtitle" style="margin-bottom:0.75rem;">Visualizações por Poema</h2>
-            <div class="admin-table-wrap">
-              <table class="admin-table">
+            <div class="admin-table-wrap preview-scroll">
+              <table id="adm-stats-table" class="admin-table">
                 <thead>
                   <tr>
-                    <th>Código</th>
-                    <th>Poema / Autor</th>
-                    <th>Views</th>
-                    <th>Comentários</th>
+                    <th class="sortable" data-sort-table="stats" data-sort-key="code">Código <span class="sort-ind">↕</span></th>
+                    <th class="sortable" data-sort-table="stats" data-sort-key="title">Poema / Autor <span class="sort-ind">↕</span></th>
+                    <th class="sortable" data-sort-table="stats" data-sort-key="views">Views <span class="sort-ind">↕</span></th>
+                    <th class="sortable" data-sort-table="stats" data-sort-key="comments">Comentários <span class="sort-ind">↕</span></th>
                   </tr>
                 </thead>
                 <tbody id="adm-stats-tbody"></tbody>
@@ -4743,6 +5638,34 @@ function renderAdminShell(root, user, emailWarning) {
             <div id="adm-shadow-users-list"></div>
           </div>
         </div>
+
+        <!-- LISTA COMPLETA DE TODOS OS USUÁRIOS (readers) + BLOQUEIO DE VIEWS -->
+        <div class="admin-card" style="margin-top:1.1rem;">
+          <div class="interaction-header">
+            <div>
+              <h2 class="section-subtitle">Todos os Leitores / Usuários (<span id="adm-readers-count">0</span>)</h2>
+              <p class="muted-small">Inclui leitores que nunca comentaram. Marque contas de teste para não inflar as visualizações.</p>
+            </div>
+            <div class="inline-row">
+              <button type="button" id="btn-readers-ignore-views" class="btn-secondary btn-sm"></button>
+              <input type="search" id="adm-readers-search" class="text-input" style="max-width:220px;" placeholder="Filtrar nome ou @user..." />
+            </div>
+          </div>
+          <div class="admin-table-wrap preview-scroll">
+            <table id="adm-readers-table" class="admin-table">
+              <thead>
+                <tr>
+                  <th class="sortable" data-sort-table="readers" data-sort-key="name">Usuário <span class="sort-ind">↕</span></th>
+                  <th class="sortable" data-sort-table="readers" data-sort-key="found">Poemas encontrados <span class="sort-ind">↕</span></th>
+                  <th class="sortable" data-sort-table="readers" data-sort-key="shadow">Shadowban <span class="sort-ind">↕</span></th>
+                  <th class="sortable" data-sort-table="readers" data-sort-key="ignoreViews">Contagem de Views <span class="sort-ind">↕</span></th>
+                  <th>Ações</th>
+                </tr>
+              </thead>
+              <tbody id="adm-readers-tbody"></tbody>
+            </table>
+          </div>
+        </div>
       </section>
     </div>
   `;
@@ -4751,9 +5674,12 @@ function renderAdminShell(root, user, emailWarning) {
 }
 
 function bindAdminEvents() {
-  // Logout / Refresh
+  // Logout / Refresh / Toggle ignorar views do navegador
   document.getElementById('btn-admin-logout').addEventListener('click', () => signOut(auth));
   document.getElementById('btn-admin-refresh').addEventListener('click', refreshAllAdminData);
+  document.getElementById('btn-topbar-ignore-views').addEventListener('click', toggleBrowserViewsIgnored);
+  document.getElementById('btn-readers-ignore-views').addEventListener('click', toggleBrowserViewsIgnored);
+  syncIgnoreBrowserButtonsUI();
 
   // Tabs
   document.querySelectorAll('.admin-tab-btn').forEach((btn) => {
@@ -4764,6 +5690,18 @@ function bindAdminEvents() {
       document.querySelectorAll('.admin-panel').forEach((panel) => {
         panel.classList.toggle('hidden', panel.id !== `tab-${target}`);
       });
+    });
+  });
+
+  // Ordenação clicável das 3 tabelas
+  document.querySelectorAll('th.sortable').forEach((th) => {
+    th.addEventListener('click', () => {
+      const table = th.dataset.sortTable;
+      const key = th.dataset.sortKey;
+      toggleSortState(table, key);
+      if (table === 'poems') renderAdminPoemsTable();
+      else if (table === 'stats') renderStatsTable();
+      else if (table === 'readers') renderReadersTable();
     });
   });
 
@@ -4883,11 +5821,40 @@ function bindAdminEvents() {
     });
   });
 
-  // Tab 3: PDF
-  ['pdf-paper', 'pdf-qr-size', 'pdf-padding', 'pdf-gap', 'pdf-margin', 'pdf-label-mode', 'pdf-cut-lines'].forEach((id) => {
-    document.getElementById(id).addEventListener('input', updatePdfSummary);
-    document.getElementById(id).addEventListener('change', updatePdfSummary);
+  // Tab 3: PDF & Etiquetas HTML
+  document.getElementById('pdf-render-mode').addEventListener('change', togglePdfRenderModeUI);
+  [
+    'pdf-base-url', 'pdf-paper', 'pdf-qr-size', 'pdf-padding', 'pdf-gap',
+    'pdf-margin', 'pdf-label-mode', 'pdf-cut-lines',
+    'pdf-html-width', 'pdf-html-height', 'pdf-html-gap',
+  ].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.addEventListener('input', () => { updatePdfSummary(); renderStickerLivePreview(); });
+      el.addEventListener('change', () => { updatePdfSummary(); renderStickerLivePreview(); });
+    }
   });
+
+  document.getElementById('tpl-select').addEventListener('change', (e) => {
+    loadTemplateIntoEditor(e.target.value);
+  });
+  ['tpl-html', 'tpl-css'].forEach((id) => {
+    document.getElementById(id).addEventListener('input', renderStickerLivePreview);
+  });
+  document.getElementById('btn-tpl-new').addEventListener('click', handleNewStickerTemplate);
+  document.getElementById('btn-tpl-save').addEventListener('click', () => handleSaveStickerTemplate(false));
+  document.getElementById('btn-tpl-save-copy').addEventListener('click', () => handleSaveStickerTemplate(true));
+  document.getElementById('btn-tpl-delete').addEventListener('click', handleDeleteStickerTemplate);
+
+  document.getElementById('btn-copy-sticker-prompt').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(STICKER_AI_PROMPT);
+      showToast('Prompt copiado! Cole em outra IA para gerar novos estilos.', 'success');
+    } catch (e) {
+      prompt('Copie o prompt abaixo:', STICKER_AI_PROMPT);
+    }
+  });
+
   document.getElementById('btn-pdf-sel-all').addEventListener('click', () => {
     allPoems.forEach((p) => {
       const cur = pdfSelectionState.get(p.code) || { copies: 1 };
@@ -4920,7 +5887,14 @@ function bindAdminEvents() {
     });
     renderPdfPoemList();
   });
-  document.getElementById('btn-generate-pdf').addEventListener('click', handleGeneratePdf);
+  document.getElementById('btn-generate-pdf').addEventListener('click', handleGeneratePdfOrPrint);
+
+  // Tab 4: Filtro de leitores
+  document.getElementById('adm-readers-search').addEventListener('input', renderReadersTable);
+
+  populateStickerTemplateSelect();
+  loadTemplateIntoEditor(currentTemplateId);
+  togglePdfRenderModeUI();
 }
 
 // ============================================================================
@@ -4935,6 +5909,17 @@ async function refreshAllAdminData() {
       getDocs(collection(db, 'readers')),
     ]);
 
+    // sticker_templates carregado isoladamente para não quebrar antes de republicar firestore.rules
+    try {
+      const tplSnap = await getDocs(collection(db, 'sticker_templates'));
+      allDbTemplates = tplSnap.docs
+        .map((d) => ({ id: d.id, isDefault: false, ...d.data() }))
+        .sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'pt-BR'));
+    } catch (tplErr) {
+      console.warn('sticker_templates indisponível (verifique firestore.rules):', tplErr);
+      allDbTemplates = [];
+    }
+
     allPoems = poemsSnap.docs
       .map((d) => ({ id: d.id, code: d.id, ...d.data() }))
       .sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt));
@@ -4947,9 +5932,12 @@ async function refreshAllAdminData() {
       .map((d) => ({ id: d.id, ...d.data() }))
       .sort((a, b) => (b.createdAtMs || toMs(b.createdAt)) - (a.createdAtMs || toMs(a.createdAt)));
 
-    allReaders = readersSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    allReaders = readersSnap.docs.map((d) => ({
+      id: d.id,
+      usernameKey: d.data().usernameKey || d.id,
+      ...d.data(),
+    }));
 
-    // Inicializa mapa de seleção do PDF preservando escolhas já feitas
     for (const p of allPoems) {
       if (!pdfSelectionState.has(p.code)) {
         pdfSelectionState.set(p.code, { selected: true, copies: 1 });
@@ -4963,6 +5951,7 @@ async function refreshAllAdminData() {
       }
     }
 
+    populateStickerTemplateSelect();
     renderAdminPoemsTable();
     renderPdfPoemList();
     renderModerationAndStats();
@@ -4973,7 +5962,7 @@ async function refreshAllAdminData() {
 }
 
 // ============================================================================
-// ABA 1: FORMULÁRIO DE POEMA + PREVIEW + TABELA
+// ABA 1: FORMULÁRIO DE POEMA + PREVIEW + TABELA ORDENÁVEL
 // ============================================================================
 function resetPoemForm() {
   editingCode = null;
@@ -5164,10 +6153,36 @@ function renderAdminPoemsTable() {
     return hay.includes(search);
   });
 
+  const { key, dir } = tableSortState.poems;
+  const mult = dir === 'asc' ? 1 : -1;
+  const sorted = [...filtered].sort((a, b) => {
+    if (key === 'code') {
+      return mult * String(a.code || '').localeCompare(String(b.code || ''), 'pt-BR');
+    }
+    if (key === 'title') {
+      const ta = `${a.title || (a.body || '').split('\n')[0]} ${a.author || ''}`;
+      const tb = `${b.title || (b.body || '').split('\n')[0]} ${b.author || ''}`;
+      return mult * ta.localeCompare(tb, 'pt-BR', { sensitivity: 'base' });
+    }
+    if (key === 'tags') {
+      const ga = (a.tags || []).join(', ');
+      const gb = (b.tags || []).join(', ');
+      return mult * ga.localeCompare(gb, 'pt-BR', { sensitivity: 'base' });
+    }
+    if (key === 'views') {
+      return mult * ((Number(a.views) || 0) - (Number(b.views) || 0));
+    }
+    const pa = a.qrPrintedAt ? 1 : 0;
+    const pb = b.qrPrintedAt ? 1 : 0;
+    if (pa !== pb) return mult * (pa - pb);
+    return mult * (toMs(a.createdAt) - toMs(b.createdAt));
+  });
+
+  updateSortIndicators('#adm-poems-table', tableSortState.poems);
   countEl.textContent = String(allPoems.length);
 
-  if (filtered.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="5" class="muted-small">Nenhum poema encontrado.</td></tr>';
+  if (sorted.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="6" class="muted-small">Nenhum poema encontrado.</td></tr>';
     return;
   }
 
@@ -5176,19 +6191,22 @@ function renderAdminPoemsTable() {
     SITE_CONFIG.baseUrl ||
     `${window.location.origin}${window.location.pathname}`;
 
-  tbody.innerHTML = filtered
+  tbody.innerHTML = sorted
     .map((p) => {
       const titleOrFirst = p.title || (p.body || '').split('\n')[0].slice(0, 38) + '…';
       const tagsText = (p.tags || []).join(', ') || '—';
       const qrBadge = p.qrPrintedAt
         ? '<span class="badge-pill badge-ok">Impresso</span>'
         : '<span class="badge-pill badge-muted">Novo</span>';
+      const createdMs = toMs(p.createdAt);
+      const dateStr = createdMs ? new Date(createdMs).toLocaleDateString('pt-BR') : '—';
       return `
         <tr>
-          <td><code>${escapeHtml(p.code)}</code><br/>${qrBadge}</td>
+          <td><code>${escapeHtml(p.code)}</code></td>
           <td><strong>${escapeHtml(titleOrFirst)}</strong><br/><span class="muted-small">${escapeHtml(p.author || 'Anônimo')}</span></td>
           <td><span class="muted-small">${escapeHtml(tagsText)}</span></td>
-          <td>${Number(p.views) || 0}</td>
+          <td>${qrBadge}<br/><span class="muted-small">${escapeHtml(dateStr)}</span></td>
+          <td><strong>${Number(p.views) || 0}</strong></td>
           <td>
             <div class="inline-row">
               <button type="button" class="btn-secondary btn-sm adm-edit-poem" data-code="${escapeHtml(p.code)}">Editar</button>
@@ -5592,8 +6610,289 @@ async function commitBatchImport() {
 }
 
 // ============================================================================
-// ABA 3: GERADOR DE PDF DE QR CODES
+// ABA 3: GERADOR DE PDF QR + ETIQUETAS HTML CUSTOMIZÁVEIS (FIRESTORE)
 // ============================================================================
+function generateQrSvgString(url) {
+  if (typeof window.qrcode !== 'function') {
+    throw new Error('Biblioteca qrcode-generator não carregada.');
+  }
+  const qr = window.qrcode(0, 'M');
+  qr.addData(url);
+  qr.make();
+  const count = qr.getModuleCount();
+  const total = count + 2; // 1 módulo de quiet zone branca em cada lado
+  let d = '';
+  for (let r = 0; r < count; r++) {
+    for (let c = 0; c < count; c++) {
+      if (qr.isDark(r, c)) {
+        d += `M${c + 1},${r + 1}h1v1h-1z`;
+      }
+    }
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}" width="100%" height="100%" shape-rendering="crispEdges" class="qr-svg"><rect width="${total}" height="${total}" fill="#ffffff"/><path d="${d}" fill="#111111"/></svg>`;
+}
+
+function getAllAvailableTemplates() {
+  return [...allDbTemplates, ...DEFAULT_STICKER_TEMPLATES];
+}
+
+function togglePdfRenderModeUI() {
+  const mode = document.getElementById('pdf-render-mode').value;
+  const isHtml = mode === 'html';
+  document.getElementById('pdf-simple-options').classList.toggle('hidden', isHtml);
+  document.getElementById('pdf-html-options').classList.toggle('hidden', !isHtml);
+  document.getElementById('btn-generate-pdf').textContent = isHtml
+    ? 'Abrir Folha de Impressão / Salvar PDF'
+    : 'Gerar e Baixar PDF de QR Codes';
+  updatePdfSummary();
+  if (isHtml) renderStickerLivePreview();
+}
+
+function populateStickerTemplateSelect() {
+  const sel = document.getElementById('tpl-select');
+  if (!sel) return;
+
+  let html = '';
+  if (allDbTemplates.length > 0) {
+    html += `<optgroup label="Salvos no Firestore">`;
+    html += allDbTemplates
+      .map((t) => `<option value="${escapeHtml(t.id)}">${escapeHtml(t.name || t.id)}</option>`)
+      .join('');
+    html += `</optgroup>`;
+    html += `<optgroup label="Modelos Iniciais (Base)">`;
+    html += DEFAULT_STICKER_TEMPLATES.map(
+      (t) => `<option value="${escapeHtml(t.id)}">${escapeHtml(t.name)} (Base)</option>`
+    ).join('');
+    html += `</optgroup>`;
+  } else {
+    html += `<optgroup label="Modelos Iniciais (Fallback)">`;
+    html += DEFAULT_STICKER_TEMPLATES.map(
+      (t) => `<option value="${escapeHtml(t.id)}">${escapeHtml(t.name)}</option>`
+    ).join('');
+    html += `</optgroup>`;
+  }
+
+  sel.innerHTML = html;
+
+  const available = getAllAvailableTemplates();
+  const exists = currentTemplateId && available.some((t) => t.id === currentTemplateId);
+  if (!exists) {
+    currentTemplateId = available[0]?.id || DEFAULT_STICKER_TEMPLATES[0].id;
+  }
+  sel.value = currentTemplateId;
+}
+
+function loadTemplateIntoEditor(templateId) {
+  const tpl = getAllAvailableTemplates().find((t) => t.id === templateId);
+  if (!tpl) return;
+
+  currentTemplateId = tpl.id;
+  document.getElementById('tpl-select').value = tpl.id;
+  document.getElementById('tpl-name').value = tpl.name || '';
+  document.getElementById('tpl-html').value = tpl.html || '';
+  document.getElementById('tpl-css').value = tpl.css || '';
+  if (tpl.widthMm) document.getElementById('pdf-html-width').value = String(tpl.widthMm);
+  if (tpl.heightMm !== undefined) document.getElementById('pdf-html-height').value = String(tpl.heightMm);
+
+  document.getElementById('btn-tpl-delete').disabled = Boolean(tpl.isDefault);
+  updatePdfSummary();
+  renderStickerLivePreview();
+}
+
+function handleNewStickerTemplate() {
+  currentTemplateId = null;
+  document.getElementById('tpl-name').value = 'Novo Modelo de Etiqueta';
+  document.getElementById('tpl-html').value = `<div class="sticker custom">
+  <div class="qr-box">{{QR_SVG}}</div>
+  <div class="text">
+    <div class="brand">{{PROJECT_NAME}}</div>
+    <div class="title">{{TITLE}}</div>
+    <div class="url">{{SHORT_URL}}</div>
+  </div>
+</div>`;
+  document.getElementById('tpl-css').value = `.sticker.custom {
+  width: 100%;
+  height: 100%;
+  background: #ffffff;
+  color: #1a1a1a;
+  border: 0.4mm solid #1a1a1a;
+  padding: 2.5mm;
+  display: flex;
+  align-items: center;
+  gap: 2.5mm;
+  font-family: 'Plus Jakarta Sans', sans-serif;
+}
+.sticker.custom .qr-box { width: 22mm; height: 22mm; flex-shrink: 0; }
+.sticker.custom .text { flex: 1; min-width: 0; }
+.sticker.custom .brand { font-size: 6pt; font-weight: 700; text-transform: uppercase; }
+.sticker.custom .title { font-size: 8pt; font-weight: 700; margin: 1mm 0; }
+.sticker.custom .title:empty { display: none; }
+.sticker.custom .url { font-size: 5.2pt; word-break: break-all; color: #555; }`;
+  document.getElementById('btn-tpl-delete').disabled = true;
+  renderStickerLivePreview();
+}
+
+async function handleSaveStickerTemplate(asCopy = false) {
+  const name = document.getElementById('tpl-name').value.trim();
+  const html = document.getElementById('tpl-html').value;
+  const css = document.getElementById('tpl-css').value;
+  const widthMm = Number(document.getElementById('pdf-html-width').value) || 55;
+  const heightMm = Number(document.getElementById('pdf-html-height').value) || 0;
+
+  if (!name) {
+    showToast('Informe um nome para o modelo.', 'error');
+    return;
+  }
+  if (!html.trim()) {
+    showToast('O HTML da etiqueta não pode ficar vazio.', 'error');
+    return;
+  }
+
+  const isExistingDbDoc =
+    !asCopy && currentTemplateId && allDbTemplates.some((t) => t.id === currentTemplateId);
+
+  const slug =
+    normalizeTextToken(name)
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 28) || 'modelo';
+  const docId = isExistingDbDoc ? currentTemplateId : `${slug}_${Date.now().toString(36)}`;
+
+  try {
+    await setDoc(
+      doc(db, 'sticker_templates', docId),
+      {
+        name,
+        html,
+        css,
+        widthMm,
+        heightMm,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    currentTemplateId = docId;
+    showToast(isExistingDbDoc ? 'Modelo atualizado no Firestore!' : 'Novo modelo salvo no Firestore!', 'success');
+    await refreshAllAdminData();
+    loadTemplateIntoEditor(docId);
+  } catch (err) {
+    console.error(err);
+    showToast('Erro ao salvar modelo. Verifique se publicou as firestore.rules.', 'error');
+  }
+}
+
+async function handleDeleteStickerTemplate() {
+  if (!currentTemplateId || !allDbTemplates.some((t) => t.id === currentTemplateId)) {
+    showToast('Modelos base não podem ser excluídos.', 'error');
+    return;
+  }
+  if (!confirm('Excluir este modelo de etiqueta do Firestore?')) return;
+
+  try {
+    await deleteDoc(doc(db, 'sticker_templates', currentTemplateId));
+    showToast('Modelo excluído.', 'success');
+    currentTemplateId = null;
+    await refreshAllAdminData();
+    const first = getAllAvailableTemplates()[0];
+    if (first) loadTemplateIntoEditor(first.id);
+  } catch (err) {
+    console.error(err);
+    showToast('Erro ao excluir modelo.', 'error');
+  }
+}
+
+function renderStickerHtmlForPoem(htmlTemplate, poem, baseUrl, qrCache = null) {
+  const code = poem.code || poem.id || '';
+  const fullUrl = buildPoemQrUrl(baseUrl, code);
+  const shortUrl = fullUrl.replace(/^https?:\/\//i, '');
+
+  let qrSvg = '';
+  if (qrCache && qrCache.has(code)) {
+    qrSvg = qrCache.get(code);
+  } else {
+    try {
+      qrSvg = generateQrSvgString(fullUrl);
+    } catch (e) {
+      qrSvg = '<div style="width:100%;height:100%;border:1px solid #111;display:flex;align-items:center;justify-content:center;font-size:8px;">QR</div>';
+    }
+    if (qrCache) qrCache.set(code, qrSvg);
+  }
+
+  const tokens = {
+    QR_SVG: qrSvg,
+    CODE: escapeHtml(code),
+    TITLE: escapeHtml(poem.title || ''),
+    AUTHOR: escapeHtml(poem.author || 'Anônimo'),
+    YEAR: escapeHtml(poem.year || ''),
+    NOTES: escapeHtml(poem.notes || ''),
+    URL: escapeHtml(fullUrl),
+    SHORT_URL: escapeHtml(shortUrl),
+    PROJECT_NAME: escapeHtml(SITE_CONFIG.projectName || 'Poemas de Rua'),
+  };
+
+  return String(htmlTemplate || '').replace(/\{\{([A-Z0-9_]+)\}\}/g, (_, k) =>
+    Object.prototype.hasOwnProperty.call(tokens, k) ? tokens[k] : ''
+  );
+}
+
+function renderStickerLivePreview() {
+  const frame = document.getElementById('tpl-live-preview');
+  if (!frame) return;
+
+  const htmlTpl = document.getElementById('tpl-html').value;
+  const cssTpl = document.getElementById('tpl-css').value;
+  const baseUrl = document.getElementById('pdf-base-url').value.trim();
+  const widthMm = Math.max(20, Math.min(195, Number(document.getElementById('pdf-html-width').value) || 55));
+  const heightMm = Math.max(0, Math.min(260, Number(document.getElementById('pdf-html-height').value) || 0));
+  const showCut = document.getElementById('pdf-cut-lines').checked;
+
+  let samplePoem = allPoems.find((p) => pdfSelectionState.get(p.code)?.selected) || allPoems[0];
+  if (!samplePoem) {
+    samplePoem = {
+      code: 'fn7mwv',
+      title: 'Vento na Esquina',
+      author: 'Clarice Urbana',
+      year: '2025',
+      notes: 'Praça da República',
+    };
+  }
+
+  const renderedInner = renderStickerHtmlForPoem(htmlTpl, samplePoem, baseUrl);
+  frame.srcdoc = `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@500;700&family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,400;1,600&family=Courier+Prime:ital,wght@0,400;0,700;1,400&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 10px;
+      min-height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: radial-gradient(rgba(120,120,120,0.22) 1px, transparent 0) 0 0 / 12px 12px #ece8df;
+    }
+    .sticker-slot {
+      width: ${widthMm}mm;
+      ${heightMm > 0 ? `height: ${heightMm}mm;` : ''}
+      overflow: hidden;
+      background: #fff;
+      box-shadow: 0 4px 14px rgba(0,0,0,0.12);
+      ${showCut ? 'outline: 0.25mm dashed #888;' : ''}
+    }
+    ${cssTpl}
+  </style>
+</head>
+<body>
+  <div class="sticker-slot">${renderedInner}</div>
+</body>
+</html>`;
+}
+
 function getPdfOptionsFromUi() {
   return {
     baseUrl: document.getElementById('pdf-base-url').value.trim(),
@@ -5613,7 +6912,29 @@ function updatePdfSummary() {
     const st = pdfSelectionState.get(p.code);
     if (st && st.selected) totalStickers += Math.max(0, Number(st.copies) || 0);
   }
+
+  const mode = document.getElementById('pdf-render-mode').value;
   const opts = getPdfOptionsFromUi();
+
+  if (mode === 'html') {
+    const paper = PAPER_FORMATS[opts.paperSize] || PAPER_FORMATS.a4;
+    const wMm = Math.max(20, Math.min(195, Number(document.getElementById('pdf-html-width').value) || 55));
+    const hMmRaw = Math.max(0, Math.min(260, Number(document.getElementById('pdf-html-height').value) || 0));
+    const hMm = hMmRaw > 0 ? hMmRaw : 35;
+    const gapMm = Math.max(0, Math.min(20, Number(document.getElementById('pdf-html-gap').value) || 4));
+    const usableW = paper.widthMm - opts.marginMm * 2;
+    const usableH = paper.heightMm - opts.marginMm * 2;
+    const cols = Math.max(1, Math.floor((usableW + gapMm) / (wMm + gapMm)));
+    const rows = Math.max(1, Math.floor((usableH + gapMm) / (hMm + gapMm)));
+    const perPage = cols * rows;
+    const pages = totalStickers > 0 ? Math.ceil(totalStickers / perPage) : 0;
+    const hLabel = hMmRaw > 0 ? `${hMmRaw} mm` : 'auto';
+
+    document.getElementById('pdf-layout-summary').textContent =
+      `Etiqueta HTML ${wMm} × ${hLabel} • ~${cols} colunas × ${rows} linhas (~${perPage}/folha) • Total: ${totalStickers} etiquetas (~${pages} página(s)).`;
+    return;
+  }
+
   const layout = calculatePdfLayout(opts, totalStickers);
   const cmStr = (layout.qrSizeMm / 10).toFixed(1).replace('.', ',');
   document.getElementById('pdf-layout-summary').textContent =
@@ -5652,6 +6973,7 @@ function renderPdfPoemList() {
       const cur = pdfSelectionState.get(chk.dataset.code) || { copies: 1 };
       pdfSelectionState.set(chk.dataset.code, { selected: chk.checked, copies: cur.copies || 1 });
       updatePdfSummary();
+      renderStickerLivePreview();
     });
   });
 
@@ -5665,9 +6987,144 @@ function renderPdfPoemList() {
   });
 
   updatePdfSummary();
+  renderStickerLivePreview();
 }
 
-async function handleGeneratePdf() {
+function openHtmlStickersPrintWindow(items) {
+  const expanded = [];
+  for (const it of items) {
+    const qty = Math.max(0, Math.min(500, parseInt(it.copies, 10) || 0));
+    for (let i = 0; i < qty; i++) expanded.push(it.poem);
+  }
+  if (expanded.length === 0) {
+    throw new Error('Selecione pelo menos 1 poema.');
+  }
+
+  const baseUrl = document.getElementById('pdf-base-url').value.trim();
+  const paperSize = document.getElementById('pdf-paper').value === 'letter' ? 'letter' : 'A4';
+  const marginMm = Math.max(4, Math.min(25, Number(document.getElementById('pdf-margin').value) || 10));
+  const widthMm = Math.max(20, Math.min(195, Number(document.getElementById('pdf-html-width').value) || 55));
+  const heightMm = Math.max(0, Math.min(260, Number(document.getElementById('pdf-html-height').value) || 0));
+  const gapMm = Math.max(0, Math.min(20, Number(document.getElementById('pdf-html-gap').value) || 4));
+  const showCutLines = document.getElementById('pdf-cut-lines').checked;
+  const htmlTpl = document.getElementById('tpl-html').value;
+  const cssTpl = document.getElementById('tpl-css').value;
+
+  const qrCache = new Map();
+  const slotsHtml = expanded
+    .map((poem) => `<div class="sticker-slot">${renderStickerHtmlForPoem(htmlTpl, poem, baseUrl, qrCache)}</div>`)
+    .join('\n');
+
+  const win = window.open('', '_blank');
+  if (!win) {
+    throw new Error('Pop-up bloqueado pelo navegador. Permita pop-ups para imprimir ou salvar PDF.');
+  }
+
+  win.document.open();
+  win.document.write(`<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <title>Etiquetas QR — ${escapeHtml(SITE_CONFIG.projectName || 'Poemas de Rua')}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@500;700&family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,400;1,600&family=Courier+Prime:ital,wght@0,400;0,700;1,400&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    @page {
+      size: ${paperSize} portrait;
+      margin: ${marginMm}mm;
+    }
+    * {
+      box-sizing: border-box;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    body {
+      margin: 0;
+      padding: 12px;
+      background: #ece8df;
+      font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+    }
+    .print-toolbar {
+      position: sticky;
+      top: 8px;
+      z-index: 10;
+      margin: 0 auto 14px;
+      max-width: 780px;
+      padding: 10px 14px;
+      border-radius: 10px;
+      background: #261e16;
+      color: #fffaf3;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 13px;
+    }
+    .print-toolbar button {
+      padding: 7px 14px;
+      border: none;
+      border-radius: 999px;
+      background: #d6a16b;
+      color: #1f1912;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .print-sheet {
+      display: flex;
+      flex-wrap: wrap;
+      gap: ${gapMm}mm;
+      align-content: flex-start;
+      background: #fff;
+      padding: 6mm;
+      box-shadow: 0 6px 24px rgba(0,0,0,0.12);
+    }
+    .sticker-slot {
+      width: ${widthMm}mm;
+      ${heightMm > 0 ? `height: ${heightMm}mm;` : ''}
+      overflow: hidden;
+      break-inside: avoid;
+      page-break-inside: avoid;
+      ${showCutLines ? 'outline: 0.25mm dashed #9e9e9e;' : ''}
+    }
+    @media print {
+      .no-print { display: none !important; }
+      body { background: #fff; padding: 0; }
+      .print-sheet { padding: 0; box-shadow: none; background: transparent; }
+    }
+    ${cssTpl}
+  </style>
+</head>
+<body>
+  <div class="print-toolbar no-print">
+    <span><strong>${expanded.length} etiquetas prontas.</strong> Na janela de impressão, escolha "Salvar como PDF" e habilite "Gráficos de segundo plano".</span>
+    <button type="button" onclick="window.print()">Imprimir / Salvar PDF</button>
+  </div>
+  <main class="print-sheet">
+    ${slotsHtml}
+  </main>
+</body>
+</html>`);
+  win.document.close();
+  win.focus();
+
+  const triggerPrint = () => {
+    setTimeout(() => {
+      try {
+        win.print();
+      } catch (e) {}
+    }, 350);
+  };
+  if (win.document.fonts && win.document.fonts.ready) {
+    win.document.fonts.ready.then(triggerPrint).catch(triggerPrint);
+  } else {
+    triggerPrint();
+  }
+
+  return expanded.length;
+}
+
+async function handleGeneratePdfOrPrint() {
   const items = [];
   for (const p of allPoems) {
     const st = pdfSelectionState.get(p.code);
@@ -5677,17 +7134,23 @@ async function handleGeneratePdf() {
   }
 
   if (items.length === 0) {
-    showToast('Selecione pelo menos 1 poema para gerar o PDF.', 'error');
+    showToast('Selecione pelo menos 1 poema.', 'error');
     return;
   }
 
   const btn = document.getElementById('btn-generate-pdf');
+  const mode = document.getElementById('pdf-render-mode').value;
   btn.disabled = true;
 
   try {
-    const opts = getPdfOptionsFromUi();
-    const res = generateQrStickersPdf(items, opts);
-    showToast(`PDF gerado: ${res.totalStickers} adesivos em ${res.pages} página(s)!`, 'success');
+    if (mode === 'html') {
+      const totalPrinted = openHtmlStickersPrintWindow(items);
+      showToast(`Folha de impressão aberta (${totalPrinted} etiquetas)!`, 'success');
+    } else {
+      const opts = getPdfOptionsFromUi();
+      const res = generateQrStickersPdf(items, opts);
+      showToast(`PDF gerado: ${res.totalStickers} adesivos em ${res.pages} página(s)!`, 'success');
+    }
 
     if (document.getElementById('pdf-mark-printed').checked) {
       const batch = writeBatch(db);
@@ -5699,14 +7162,14 @@ async function handleGeneratePdf() {
     }
   } catch (err) {
     console.error(err);
-    showToast(err.message || 'Erro ao gerar PDF.', 'error');
+    showToast(err.message || 'Erro ao gerar saída para impressão.', 'error');
   } finally {
     btn.disabled = false;
   }
 }
 
 // ============================================================================
-// ABA 4: MODERAÇÃO & ESTATÍSTICAS
+// ABA 4: MODERAÇÃO, ESTATÍSTICAS ORDENÁVEIS & LISTA COMPLETA DE USUÁRIOS
 // ============================================================================
 function shadowReasonLabel(reason) {
   const map = {
@@ -5728,6 +7191,7 @@ function renderModerationAndStats() {
   document.getElementById('adm-kpi-grid').innerHTML = `
     <div class="kpi-card"><div class="kpi-value">${allPoems.length}</div><div class="kpi-label">Poemas cadastrados</div></div>
     <div class="kpi-card"><div class="kpi-value">${totalViews}</div><div class="kpi-label">Leituras / Scans totais</div></div>
+    <div class="kpi-card"><div class="kpi-value">${allReaders.length}</div><div class="kpi-label">Leitores registrados</div></div>
     <div class="kpi-card"><div class="kpi-value">${allComments.length}</div><div class="kpi-label">Comentários totais</div></div>
     <div class="kpi-card"><div class="kpi-value">${pendingReports.length}</div><div class="kpi-label">Denúncias pendentes</div></div>
     <div class="kpi-card"><div class="kpi-value">${shadowComments.length}</div><div class="kpi-label">Comentários em shadowban</div></div>
@@ -5788,28 +7252,7 @@ function renderModerationAndStats() {
       .join('');
   }
 
-  // Estatísticas por poema
-  const commentsByPoem = new Map();
-  for (const c of allComments) {
-    commentsByPoem.set(c.poemId, (commentsByPoem.get(c.poemId) || 0) + 1);
-  }
-  const sortedByViews = [...allPoems].sort((a, b) => (Number(b.views) || 0) - (Number(a.views) || 0));
-  document.getElementById('adm-stats-tbody').innerHTML = sortedByViews
-    .slice(0, 30)
-    .map((p) => {
-      const label = p.title || (p.body || '').split('\n')[0].slice(0, 28) + '…';
-      return `
-        <tr>
-          <td><code>${escapeHtml(p.code)}</code></td>
-          <td><strong>${escapeHtml(label)}</strong><br/><span class="muted-small">${escapeHtml(p.author || 'Anônimo')}</span></td>
-          <td><strong>${Number(p.views) || 0}</strong></td>
-          <td>${commentsByPoem.get(p.code) || 0}</td>
-        </tr>
-      `;
-    })
-    .join('');
-
-  // Usuários com shadowban
+  // Usuários com shadowban (resumo rápido)
   const shadowUsersEl = document.getElementById('adm-shadow-users-list');
   if (shadowUsers.length === 0) {
     shadowUsersEl.innerHTML = '<p class="muted-small">Nenhum usuário em shadowban.</p>';
@@ -5829,7 +7272,198 @@ function renderModerationAndStats() {
       .join('');
   }
 
+  renderStatsTable();
+  renderReadersTable();
   bindModerationActions();
+}
+
+function renderStatsTable() {
+  const commentsByPoem = new Map();
+  for (const c of allComments) {
+    commentsByPoem.set(c.poemId, (commentsByPoem.get(c.poemId) || 0) + 1);
+  }
+
+  const { key, dir } = tableSortState.stats;
+  const mult = dir === 'asc' ? 1 : -1;
+  const sorted = [...allPoems].sort((a, b) => {
+    if (key === 'code') {
+      return mult * String(a.code || '').localeCompare(String(b.code || ''), 'pt-BR');
+    }
+    if (key === 'title') {
+      const ta = `${a.title || (a.body || '').split('\n')[0]} ${a.author || ''}`;
+      const tb = `${b.title || (b.body || '').split('\n')[0]} ${b.author || ''}`;
+      return mult * ta.localeCompare(tb, 'pt-BR', { sensitivity: 'base' });
+    }
+    if (key === 'comments') {
+      return mult * ((commentsByPoem.get(a.code) || 0) - (commentsByPoem.get(b.code) || 0));
+    }
+    return mult * ((Number(a.views) || 0) - (Number(b.views) || 0));
+  });
+
+  updateSortIndicators('#adm-stats-table', tableSortState.stats);
+
+  const tbody = document.getElementById('adm-stats-tbody');
+  if (sorted.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="4" class="muted-small">Nenhum poema cadastrado.</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = sorted
+    .map((p) => {
+      const label = p.title || (p.body || '').split('\n')[0].slice(0, 28) + '…';
+      return `
+        <tr>
+          <td><code>${escapeHtml(p.code)}</code></td>
+          <td><strong>${escapeHtml(label)}</strong><br/><span class="muted-small">${escapeHtml(p.author || 'Anônimo')}</span></td>
+          <td><strong>${Number(p.views) || 0}</strong></td>
+          <td>${commentsByPoem.get(p.code) || 0}</td>
+        </tr>
+      `;
+    })
+    .join('');
+}
+
+function renderReadersTable() {
+  const tbody = document.getElementById('adm-readers-tbody');
+  const countEl = document.getElementById('adm-readers-count');
+  const search = normalizeTextToken(document.getElementById('adm-readers-search').value);
+
+  const filtered = allReaders.filter((u) => {
+    if (!search) return true;
+    const hay = normalizeTextToken(`${u.displayName || ''} ${u.usernameKey || ''}`);
+    return hay.includes(search);
+  });
+
+  const { key, dir } = tableSortState.readers;
+  const mult = dir === 'asc' ? 1 : -1;
+  const sorted = [...filtered].sort((a, b) => {
+    if (key === 'name') {
+      return mult * String(a.displayName || a.usernameKey || '').localeCompare(
+        String(b.displayName || b.usernameKey || ''),
+        'pt-BR',
+        { sensitivity: 'base' }
+      );
+    }
+    if (key === 'shadow') {
+      return mult * ((a.shadowbanned ? 1 : 0) - (b.shadowbanned ? 1 : 0));
+    }
+    if (key === 'ignoreViews') {
+      return mult * ((a.ignoreViews ? 1 : 0) - (b.ignoreViews ? 1 : 0));
+    }
+    const fa = Array.isArray(a.foundPoems) ? a.foundPoems.length : 0;
+    const fb = Array.isArray(b.foundPoems) ? b.foundPoems.length : 0;
+    return mult * (fa - fb);
+  });
+
+  updateSortIndicators('#adm-readers-table', tableSortState.readers);
+  countEl.textContent = String(allReaders.length);
+  syncIgnoreBrowserButtonsUI();
+
+  if (sorted.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="5" class="muted-small">Nenhum leitor encontrado.</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = sorted
+    .map((u) => {
+      const ukey = u.usernameKey || u.id;
+      const foundCount = Array.isArray(u.foundPoems) ? u.foundPoems.length : 0;
+      const isShadow = u.shadowbanned === true;
+      const isIgnore = u.ignoreViews === true;
+
+      const shadowBadge = isShadow
+        ? '<span class="badge-pill badge-warn">Shadowban</span>'
+        : '<span class="badge-pill badge-muted">Normal</span>';
+
+      const viewsBadge = isIgnore
+        ? '<span class="badge-pill badge-warn">Views bloqueadas (Teste)</span>'
+        : '<span class="badge-pill badge-ok">Contando views</span>';
+
+      const ignoreBtnLabel = isIgnore
+        ? 'Views bloqueadas (Teste) — Reativar'
+        : 'Ignorar views deste usuário';
+
+      return `
+        <tr>
+          <td>
+            <strong>${escapeHtml(u.displayName || ukey)}</strong><br/>
+            <code>@${escapeHtml(ukey)}</code>
+          </td>
+          <td><strong>${foundCount}</strong></td>
+          <td>${shadowBadge}</td>
+          <td>${viewsBadge}</td>
+          <td>
+            <div class="inline-row">
+              <button
+                type="button"
+                class="btn-secondary btn-sm rdr-toggle-ignore ${isIgnore ? 'btn-ignore-active' : ''}"
+                data-ukey="${escapeHtml(ukey)}"
+              >${ignoreBtnLabel}</button>
+              <button
+                type="button"
+                class="btn-ghost btn-sm rdr-toggle-shadow ${isShadow ? '' : 'danger-text'}"
+                data-ukey="${escapeHtml(ukey)}"
+              >${isShadow ? 'Remover shadowban' : 'Shadowban'}</button>
+            </div>
+          </td>
+        </tr>
+      `;
+    })
+    .join('');
+
+  tbody.querySelectorAll('.rdr-toggle-ignore').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const ukey = btn.dataset.ukey;
+      const userObj = allReaders.find((r) => (r.usernameKey || r.id) === ukey);
+      if (!userObj) return;
+      const nextVal = !(userObj.ignoreViews === true);
+      btn.disabled = true;
+      try {
+        await updateDoc(doc(db, 'readers', ukey), { ignoreViews: nextVal });
+        userObj.ignoreViews = nextVal;
+        showToast(
+          nextVal
+            ? `Views de @${ukey} serão ignoradas (modo teste).`
+            : `Views de @${ukey} voltaram a ser contadas.`,
+          'success'
+        );
+        renderReadersTable();
+      } catch (err) {
+        console.error(err);
+        showToast('Erro ao atualizar bloqueio de views do usuário.', 'error');
+        btn.disabled = false;
+      }
+    });
+  });
+
+  tbody.querySelectorAll('.rdr-toggle-shadow').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const ukey = btn.dataset.ukey;
+      const userObj = allReaders.find((r) => (r.usernameKey || r.id) === ukey);
+      if (!userObj) return;
+      const nextVal = !(userObj.shadowbanned === true);
+      if (nextVal && !confirm(`Aplicar shadowban silencioso em @${ukey}?`)) return;
+      btn.disabled = true;
+      try {
+        await updateDoc(doc(db, 'readers', ukey), { shadowbanned: nextVal });
+        if (nextVal) {
+          const userComments = allComments.filter((c) => c.usernameKey === ukey && !c.shadowbanned);
+          for (const c of userComments) {
+            await updateDoc(doc(db, 'comments', c.id), {
+              shadowbanned: true,
+              shadowbanReason: 'user_shadowbanned',
+            });
+          }
+        }
+        showToast(nextVal ? `Shadowban aplicado a @${ukey}.` : `Shadowban removido de @${ukey}.`, 'success');
+        await refreshAllAdminData();
+      } catch (err) {
+        console.error(err);
+        showToast('Erro ao alterar shadowban do usuário.', 'error');
+        btn.disabled = false;
+      }
+    });
+  });
 }
 
 function bindModerationActions() {
@@ -5940,11 +7574,8 @@ function bindModerationActions() {
   });
 }
 """
-# === FIM PARTE 7 ===
 
-### Código da PARTE 8 de 8 (Final)
 
-# === INICIO PARTE 8 ===
 class StaticSiteHandler(http.server.SimpleHTTPRequestHandler):
     """Handler HTTP estático com MIME types corretos para ES Modules e WASM."""
 
@@ -6095,4 +7726,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-# === FIM PARTE 8 ===
+# === FIM ETAPA 3 DE 3 ===

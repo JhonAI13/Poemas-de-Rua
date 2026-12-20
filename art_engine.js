@@ -1,4 +1,4 @@
-// Motor de Arte Procedural SVG e Gerador de Card 9:16 para Stories
+// Motor de Arte Procedural SVG V2 (Composição em Camadas) e Gerador de Card 9:16 para Stories
 
 export const FONT_OPTIONS = [
   { id: 'serif', label: 'Serifada clássica', css: "'Cormorant Garamond', Georgia, serif" },
@@ -29,6 +29,19 @@ export function normalizeTextToken(str) {
     .trim();
 }
 
+let globalSvgCounter = 0;
+
+function singularizePt(word) {
+  if (word.length <= 3) return word;
+  if (word.endsWith('oes')) return word.slice(0, -3) + 'ao';
+  if (word.endsWith('ais')) return word.slice(0, -3) + 'al';
+  if (word.endsWith('ois')) return word.slice(0, -3) + 'ol';
+  if (word.endsWith('ns')) return word.slice(0, -2) + 'm';
+  if (word.endsWith('res') || word.endsWith('zes')) return word.slice(0, -2);
+  if (word.endsWith('s') && !word.endsWith('ss')) return word.slice(0, -1);
+  return word;
+}
+
 // PRNG determinístico (Mulberry32) para gerar variações reproduzíveis via seed
 function mulberry32(seedInput) {
   let a = (Number(seedInput) || 1) >>> 0;
@@ -42,386 +55,822 @@ function mulberry32(seedInput) {
   };
 }
 
-function randRange(rng, min, max) {
+function rr(rng, min, max) {
   return min + rng() * (max - min);
 }
 
-function fmt(num) {
+function f(num) {
   return Number(num).toFixed(2);
 }
 
-const THEME_KEYWORDS = {
-  butterfly: ['borboleta', 'borboletas', 'asas', 'asa', 'voo', 'voar', 'metamorfose', 'casulo', 'mariposa', 'butterfly'],
-  love: ['amor', 'coracao', 'coracoes', 'paixao', 'afeto', 'beijo', 'saudade', 'abraco', 'romance', 'amar', 'love', 'heart'],
-  night: ['noite', 'lua', 'luar', 'estrelas', 'estrela', 'ceu', 'universo', 'cosmos', 'sonho', 'sonhos', 'madrugada', 'escuro', 'night', 'moon', 'stars'],
-  sea: ['mar', 'agua', 'oceano', 'rio', 'chuva', 'onda', 'ondas', 'lagrima', 'lagrimas', 'barco', 'navio', 'mare', 'sea', 'water', 'rain'],
-  flower: ['flor', 'flores', 'natureza', 'arvore', 'arvores', 'folha', 'folhas', 'jardim', 'rosa', 'raiz', 'primavera', 'vento', 'semente', 'flower', 'nature'],
-  time: ['tempo', 'relogio', 'hora', 'horas', 'memoria', 'memorias', 'passado', 'futuro', 'ampulheta', 'instante', 'eternidade', 'time', 'clock'],
-  city: ['cidade', 'rua', 'ruas', 'urbano', 'urbana', 'predio', 'predios', 'poste', 'esquina', 'asfalto', 'janela', 'trem', 'metro', 'city', 'street'],
-};
-
-function detectThemes(tagsInput) {
-  const list = Array.isArray(tagsInput)
-    ? tagsInput
-    : String(tagsInput || '').split(/[,;|]+/);
-
-  const normalizedTags = list.map(normalizeTextToken).filter(Boolean);
-  const scores = {};
-
-  for (const tag of normalizedTags) {
-    for (const [theme, words] of Object.entries(THEME_KEYWORDS)) {
-      for (const word of words) {
-        if (tag === word || tag.includes(word) || word.includes(tag)) {
-          scores[theme] = (scores[theme] || 0) + (tag === word ? 2 : 1);
-        }
-      }
-    }
-  }
-
-  return Object.entries(scores)
-    .sort((a, b) => b[1] - a[1])
-    .map((entry) => entry[0]);
-}
-
-function drawParticles(rng, color, count, xMin, xMax, yMin, yMax) {
+function particles(rng, color, count, x1, x2, y1, y2) {
   let out = '';
   for (let i = 0; i < count; i++) {
-    const cx = randRange(rng, xMin, xMax);
-    const cy = randRange(rng, yMin, yMax);
-    const r = randRange(rng, 0.9, 2.6);
-    const op = randRange(rng, 0.2, 0.65);
-    out += `<circle cx="${fmt(cx)}" cy="${fmt(cy)}" r="${fmt(r)}" fill="${color}" opacity="${fmt(op)}" />`;
+    out += `<circle cx="${f(rr(rng, x1, x2))}" cy="${f(rr(rng, y1, y2))}" r="${f(rr(rng, 0.8, 1.9))}" fill="${color}" opacity="${f(rr(rng, 0.2, 0.55))}" />`;
   }
   return out;
 }
 
-function renderButterfly(rng, primary, secondary) {
-  const cx = 200 + randRange(rng, -10, 10);
-  const cy = 102 + randRange(rng, -6, 6);
-  const span = randRange(rng, 58, 76);
-  const upperH = randRange(rng, 44, 58);
-  const lowerH = randRange(rng, 32, 44);
-  const tilt = randRange(rng, -8, 8);
+const THEMES = {
+  // ==================== CÉU ====================
+  noite: {
+    label: 'Noite / Lua',
+    layer: 'sky',
+    keywords: ['noite', 'lua', 'luar', 'madrugada', 'escuro', 'eclipse', 'moon', 'night'],
+    render: ({ rng, p, s, uid }) => {
+      const mx = rr(rng, 295, 344);
+      const my = rr(rng, 32, 52);
+      const mr = rr(rng, 17, 23);
+      const shift = mr * rr(rng, 0.45, 0.66);
+      const maskId = `m-moon-${uid}`;
+      let stars = '';
+      for (let i = 0; i < 8; i++) {
+        stars += `<circle cx="${f(rr(rng, 30, 370))}" cy="${f(rr(rng, 14, 68))}" r="${f(rr(rng, 0.8, 1.8))}" fill="${s}" opacity="${f(rr(rng, 0.35, 0.8))}" />`;
+      }
+      return `
+        <defs><mask id="${maskId}"><rect width="400" height="200" fill="white"/><circle cx="${f(mx + shift)}" cy="${f(my - shift * 0.25)}" r="${f(mr * 0.92)}" fill="black"/></mask></defs>
+        ${stars}
+        <circle cx="${f(mx)}" cy="${f(my)}" r="${f(mr)}" fill="${p}" fill-opacity="0.2" stroke="${p}" stroke-width="1.4" mask="url(#${maskId})" />
+      `;
+    },
+  },
 
-  const buildWingSide = (dir) => {
-    const sx = dir;
-    const ux1 = cx + sx * span * 0.45;
-    const uy1 = cy - upperH * 1.15;
-    const ux2 = cx + sx * span * 1.08;
-    const uy2 = cy - upperH * 0.65;
-    const uxEnd = cx + sx * span * 0.72;
-    const uyEnd = cy + 6;
+  sol: {
+    label: 'Sol / Dia',
+    layer: 'sky',
+    keywords: ['sol', 'amanhecer', 'dia', 'manha', 'calor', 'entardecer', 'sun'],
+    render: ({ rng, p, s }) => {
+      const sx = rr(rng, 58, 108);
+      const sy = rr(rng, 34, 52);
+      const r = rr(rng, 15, 20);
+      let rays = '';
+      for (let i = 0; i < 10; i++) {
+        const ang = (Math.PI * 2 * i) / 10;
+        rays += `<line x1="${f(sx + Math.cos(ang) * (r + 4))}" y1="${f(sy + Math.sin(ang) * (r + 4))}" x2="${f(sx + Math.cos(ang) * (r + 11))}" y2="${f(sy + Math.sin(ang) * (r + 11))}" stroke="${s}" stroke-width="1.2" stroke-linecap="round" opacity="0.65" />`;
+      }
+      return `<circle cx="${f(sx)}" cy="${f(sy)}" r="${f(r)}" fill="${p}" fill-opacity="0.16" stroke="${p}" stroke-width="1.45" />${rays}`;
+    },
+  },
 
-    const lx1 = cx + sx * span * 0.78;
-    const ly1 = cy + 12;
-    const lx2 = cx + sx * span * 0.64;
-    const ly2 = cy + lowerH * 1.12;
-    const lxEnd = cx + sx * 6;
-    const lyEnd = cy + lowerH * 0.45;
+  estrelas: {
+    label: 'Estrelas / Cosmos',
+    layer: 'sky',
+    keywords: ['estrela', 'cosmos', 'universo', 'ceu', 'galaxia', 'constelacao', 'sonho', 'star'],
+    render: ({ rng, p, s }) => {
+      const pts = [];
+      let out = '';
+      for (let i = 0; i < 6; i++) {
+        const x = 44 + i * 62 + rr(rng, -15, 15);
+        const y = rr(rng, 16, 62);
+        pts.push([x, y]);
+        out += `<path d="M ${f(x - 4)} ${f(y)} L ${f(x + 4)} ${f(y)} M ${f(x)} ${f(y - 4)} L ${f(x)} ${f(y + 4)}" stroke="${p}" stroke-width="1.1" opacity="0.72" />`;
+      }
+      return `<polyline points="${pts.map((pt) => `${f(pt[0])},${f(pt[1])}`).join(' ')}" fill="none" stroke="${s}" stroke-width="0.8" stroke-dasharray="2 3" opacity="0.42" />` + out;
+    },
+  },
 
-    const veinX = cx + sx * span * 0.56;
-    const veinY = cy - upperH * 0.42;
+  nuvem: {
+    label: 'Nuvens',
+    layer: 'sky',
+    keywords: ['nuvem', 'nuvens', 'algodao', 'cloud'],
+    render: ({ rng, p, s }) => {
+      const drawCloud = (cx, cy, sc, col) => `
+        <g transform="translate(${f(cx)},${f(cy)}) scale(${f(sc)})">
+          <path d="M -30 8 Q -38 8 -38 0 Q -38 -9 -28 -10 Q -24 -22 -10 -22 Q 4 -22 9 -11 Q 18 -13 24 -5 Q 32 -4 32 3 Q 32 8 24 8 Z"
+                fill="${col}" fill-opacity="0.08" stroke="${col}" stroke-width="1.2" stroke-linejoin="round" />
+        </g>`;
+      return (
+        drawCloud(rr(rng, 75, 130), rr(rng, 28, 44), rr(rng, 0.72, 0.88), s) +
+        drawCloud(rr(rng, 255, 315), rr(rng, 24, 42), rr(rng, 0.62, 0.78), p)
+      );
+    },
+  },
 
-    return `
-      <path d="M ${fmt(cx)} ${fmt(cy - 6)} C ${fmt(ux1)} ${fmt(uy1)}, ${fmt(ux2)} ${fmt(uy2)}, ${fmt(uxEnd)} ${fmt(uyEnd)} Q ${fmt(cx + sx * span * 0.3)} ${fmt(cy + 10)} ${fmt(cx)} ${fmt(cy + 2)} Z"
-            fill="${primary}" fill-opacity="0.14" stroke="${primary}" stroke-width="1.6" />
-      <path d="M ${fmt(cx)} ${fmt(cy + 4)} C ${fmt(lx1)} ${fmt(ly1)}, ${fmt(lx2)} ${fmt(ly2)}, ${fmt(lxEnd)} ${fmt(lyEnd)} Z"
-            fill="${secondary}" fill-opacity="0.12" stroke="${primary}" stroke-width="1.4" />
-      <path d="M ${fmt(cx)} ${fmt(cy - 2)} Q ${fmt(cx + sx * span * 0.3)} ${fmt(cy - upperH * 0.35)} ${fmt(veinX)} ${fmt(veinY)}"
-            fill="none" stroke="${secondary}" stroke-width="1" opacity="0.65" />
-      <circle cx="${fmt(cx + sx * span * 0.62)}" cy="${fmt(cy - upperH * 0.34)}" r="${fmt(randRange(rng, 2.5, 4.5))}"
-              fill="none" stroke="${primary}" stroke-width="1.1" opacity="0.7" />
-    `;
-  };
+  arcoiris: {
+    label: 'Arco-íris',
+    layer: 'sky',
+    keywords: ['arcoiris', 'arco-iris', 'arco', 'cores', 'rainbow'],
+    render: ({ p, s }) => {
+      let arcs = '';
+      const cx = 200;
+      for (let i = 0; i < 3; i++) {
+        const rx = 148 + i * 10;
+        const ry = 88 + i * 7;
+        const dash = i === 1 ? ' stroke-dasharray="4 4"' : '';
+        arcs += `<path d="M ${f(cx - rx)} 132 A ${rx} ${ry} 0 0 1 ${f(cx + rx)} 132" fill="none" stroke="${i % 2 === 0 ? p : s}" stroke-width="1" opacity="${f(0.36 - i * 0.08)}"${dash} />`;
+      }
+      return arcs;
+    },
+  },
 
-  const antSpread = randRange(rng, 14, 24);
-  return `
-    <g transform="rotate(${fmt(tilt)} ${fmt(cx)} ${fmt(cy)})">
-      <path d="M ${fmt(cx - 110)} ${fmt(cy + 36)} Q ${fmt(cx - 45)} ${fmt(cy + 48)} ${fmt(cx)} ${fmt(cy + 22)}"
-            fill="none" stroke="${secondary}" stroke-width="1" stroke-dasharray="3 4" opacity="0.55" />
-      ${buildWingSide(-1)}
-      ${buildWingSide(1)}
-      <line x1="${fmt(cx)}" y1="${fmt(cy - 18)}" x2="${fmt(cx)}" y2="${fmt(cy + 24)}"
-            stroke="${primary}" stroke-width="2.2" stroke-linecap="round" />
-      <path d="M ${fmt(cx)} ${fmt(cy - 18)} Q ${fmt(cx - antSpread * 0.5)} ${fmt(cy - 38)} ${fmt(cx - antSpread)} ${fmt(cy - 40)}"
-            fill="none" stroke="${primary}" stroke-width="1.2" stroke-linecap="round" />
-      <path d="M ${fmt(cx)} ${fmt(cy - 18)} Q ${fmt(cx + antSpread * 0.5)} ${fmt(cy - 38)} ${fmt(cx + antSpread)} ${fmt(cy - 40)}"
-            fill="none" stroke="${primary}" stroke-width="1.2" stroke-linecap="round" />
-      <circle cx="${fmt(cx - antSpread)}" cy="${fmt(cy - 40)}" r="1.8" fill="${primary}" />
-      <circle cx="${fmt(cx + antSpread)}" cy="${fmt(cy - 40)}" r="1.8" fill="${primary}" />
-    </g>
-    ${drawParticles(rng, secondary, 10, 45, 355, 22, 178)}
-  `;
-}
+  // ==================== ATMOSFERA ====================
+  chuva: {
+    label: 'Chuva',
+    layer: 'atmosphere',
+    keywords: ['chuva', 'tempestade', 'garoa', 'pingo', 'gota', 'chover', 'rain'],
+    render: ({ rng, p, s, activeSet }) => {
+      let out = '';
+      const hasUmbrella = activeSet.has('guardachuva');
+      for (let i = 0; i < 16; i++) {
+        const x = rr(rng, 32, 368);
+        const y = rr(rng, 16, 146);
+        if (hasUmbrella && x > 165 && x < 235 && y > 68 && y < 138) continue;
+        const len = rr(rng, 9, 16);
+        out += `<line x1="${f(x)}" y1="${f(y)}" x2="${f(x - 3.5)}" y2="${f(y + len)}" stroke="${i % 2 === 0 ? s : p}" stroke-width="0.95" stroke-linecap="round" opacity="${f(rr(rng, 0.22, 0.45))}" />`;
+      }
+      return out;
+    },
+  },
 
-function renderLove(rng, primary, secondary) {
-  const cx = 200 + randRange(rng, -8, 8);
-  const cy = 100;
-  const s = randRange(rng, 0.88, 1.12);
-  const offset = randRange(rng, 6, 13);
+  vento: {
+    label: 'Vento / Brisa',
+    layer: 'atmosphere',
+    keywords: ['vento', 'brisa', 'sopro', 'ar', 'wind'],
+    render: ({ rng, p, s }) => {
+      let out = '';
+      for (let i = 0; i < 3; i++) {
+        const y = 38 + i * 38 + rr(rng, -6, 6);
+        const curlX = rr(rng, 275, 345);
+        out += `<path d="M 35 ${f(y)} Q 130 ${f(y - 14)} 210 ${f(y)} T ${f(curlX)} ${f(y - 5)} C ${f(curlX + 14)} ${f(y - 7)}, ${f(curlX + 14)} ${f(y - 18)}, ${f(curlX + 4)} ${f(y - 17)}" fill="none" stroke="${i % 2 === 0 ? s : p}" stroke-width="1.15" stroke-linecap="round" opacity="0.45" />`;
+      }
+      return out;
+    },
+  },
 
-  const heartPath = (x, y, scale) => {
-    const w = 44 * scale;
-    const h = 42 * scale;
-    return `M ${fmt(x)} ${fmt(y + h * 0.65)}
-            C ${fmt(x - w * 1.15)} ${fmt(y + h * 0.05)}, ${fmt(x - w * 0.85)} ${fmt(y - h * 0.85)}, ${fmt(x)} ${fmt(y - h * 0.28)}
-            C ${fmt(x + w * 0.85)} ${fmt(y - h * 0.85)}, ${fmt(x + w * 1.15)} ${fmt(y + h * 0.05)}, ${fmt(x)} ${fmt(y + h * 0.65)} Z`;
-  };
+  nevoa: {
+    label: 'Névoa / Silêncio',
+    layer: 'atmosphere',
+    keywords: ['nevoa', 'neblina', 'silencio', 'bruma', 'vazio', 'fumaca'],
+    render: ({ rng, s }) => {
+      let out = '';
+      for (let i = 0; i < 4; i++) {
+        const y = 48 + i * 26;
+        out += `<line x1="${f(rr(rng, 30, 80))}" y1="${f(y)}" x2="${f(rr(rng, 310, 370))}" y2="${f(y)}" stroke="${s}" stroke-width="1" stroke-dasharray="14 10" opacity="0.22" />`;
+      }
+      return out;
+    },
+  },
 
-  let ripples = '';
-  for (let i = 1; i <= 3; i++) {
-    const r = 34 + i * 18;
-    ripples += `<circle cx="${fmt(cx)}" cy="${fmt(cy - 2)}" r="${fmt(r)}" fill="none" stroke="${secondary}" stroke-width="0.9" stroke-dasharray="4 5" opacity="${fmt(0.45 - i * 0.09)}" />`;
-  }
+  // ==================== HORIZONTE (COOPERATIVO) ====================
+  montanha: {
+    label: 'Montanha / Serra',
+    layer: 'horizon_back',
+    keywords: ['montanha', 'serra', 'morro', 'pedra', 'vale', 'pico', 'mountain'],
+    render: ({ rng, p, s, activeSet }) => {
+      const base = activeSet.has('mar') ? 148 : 168;
+      const topMin = activeSet.has('mar') ? 106 : 112;
+      const hasRoad = activeSet.has('estrada') && !activeSet.has('mar');
 
-  return `
-    ${ripples}
-    <path d="${heartPath(cx - offset * 0.45, cy, s)}" fill="${primary}" fill-opacity="0.12" stroke="${primary}" stroke-width="1.8" />
-    <path d="${heartPath(cx + offset * 0.55, cy - 3, s * 0.86)}" fill="none" stroke="${secondary}" stroke-width="1.4" opacity="0.85" />
-    <path d="M 70 154 Q 200 ${fmt(126 + randRange(rng, -12, 12))} 330 154" fill="none" stroke="${primary}" stroke-width="1" opacity="0.45" />
-    ${drawParticles(rng, primary, 9, 70, 330, 26, 170)}
-  `;
-}
+      if (hasRoad) {
+        return `
+          <path d="M 28 ${base} L 92 ${f(topMin + 4)} L 168 ${base} Z" fill="${s}" fill-opacity="0.09" stroke="${p}" stroke-width="1.35" stroke-linejoin="round" />
+          <path d="M 232 ${base} L 308 ${f(topMin)} L 372 ${base} Z" fill="${s}" fill-opacity="0.09" stroke="${p}" stroke-width="1.35" stroke-linejoin="round" />
+        `;
+      }
+      const p1 = rr(rng, 98, 138);
+      const p2 = rr(rng, 185, 222);
+      const p3 = rr(rng, 268, 312);
+      return `
+        <path d="M 28 ${base} L ${f(p1)} ${f(topMin + 6)} L 172 ${base - 4} L ${f(p2)} ${f(topMin)} L 254 ${base - 6} L ${f(p3)} ${f(topMin + 8)} L 372 ${base} Z"
+              fill="${s}" fill-opacity="0.09" stroke="${p}" stroke-width="1.35" stroke-linejoin="round" />
+      `;
+    },
+  },
 
-function renderNight(rng, primary, secondary, minimalBg = false) {
-  const mx = minimalBg ? randRange(rng, 290, 335) : randRange(rng, 165, 235);
-  const my = minimalBg ? randRange(rng, 38, 62) : randRange(rng, 66, 92);
-  const mr = minimalBg ? randRange(rng, 16, 22) : randRange(rng, 26, 36);
-  const crescentShift = mr * randRange(rng, 0.42, 0.68);
-  const maskId = `moon-mask-${Math.floor(rng() * 1000000)}`;
+  cidade: {
+    label: 'Cidade / Rua',
+    layer: 'horizon_mid',
+    keywords: ['cidade', 'rua', 'urbano', 'urbana', 'predio', 'esquina', 'asfalto', 'poste', 'city'],
+    render: ({ rng, p, s, activeSet }) => {
+      const base = 176;
+      const hasTree = activeSet.has('arvore');
+      const hasRoad = activeSet.has('estrada');
+      const hasHouse = activeSet.has('casa');
+      const minX = hasTree || hasHouse ? 84 : 36;
+      const maxX = hasTree ? 316 : 364;
 
-  let stars = '';
-  const points = [];
-  const starCount = minimalBg ? 8 : 14;
-  for (let i = 0; i < starCount; i++) {
-    const sx = randRange(rng, 35, 365);
-    const sy = randRange(rng, 22, 168);
-    const sr = randRange(rng, 1.0, 2.3);
-    points.push([sx, sy]);
-    stars += `<circle cx="${fmt(sx)}" cy="${fmt(sy)}" r="${fmt(sr)}" fill="${secondary}" opacity="${fmt(randRange(rng, 0.35, 0.9))}" />`;
-    if (i % 4 === 0) {
-      stars += `<path d="M ${fmt(sx - 5)} ${fmt(sy)} L ${fmt(sx + 5)} ${fmt(sy)} M ${fmt(sx)} ${fmt(sy - 5)} L ${fmt(sx)} ${fmt(sy + 5)}" stroke="${primary}" stroke-width="0.9" opacity="0.65" />`;
-    }
-  }
+      let out = `<line x1="${minX - 6}" y1="${base}" x2="${maxX + 6}" y2="${base}" stroke="${p}" stroke-width="1.2" opacity="0.55" />`;
 
-  let constellation = '';
-  if (!minimalBg && points.length >= 5) {
-    constellation = `<polyline points="${points.slice(0, 5).map((p) => `${fmt(p[0])},${fmt(p[1])}`).join(' ')}" fill="none" stroke="${secondary}" stroke-width="0.8" stroke-dasharray="2 3" opacity="0.45" />`;
-  }
-
-  const horizon = minimalBg
-    ? ''
-    : `<path d="M 40 165 Q 200 ${fmt(146 + randRange(rng, -8, 8))} 360 165" fill="none" stroke="${primary}" stroke-width="1.2" opacity="0.4" />`;
-
-  return `
-    <defs>
-      <mask id="${maskId}">
-        <rect x="0" y="0" width="400" height="200" fill="white" />
-        <circle cx="${fmt(mx + crescentShift)}" cy="${fmt(my - crescentShift * 0.25)}" r="${fmt(mr * 0.92)}" fill="black" />
-      </mask>
-    </defs>
-    ${constellation}
-    ${stars}
-    <circle cx="${fmt(mx)}" cy="${fmt(my)}" r="${fmt(mr)}" fill="${primary}" fill-opacity="0.22" stroke="${primary}" stroke-width="1.6" mask="url(#${maskId})" />
-    ${horizon}
-  `;
-}
-
-function renderSea(rng, primary, secondary) {
-  let waves = '';
-  const waveCount = 5;
-  for (let i = 0; i < waveCount; i++) {
-    const baseY = 74 + i * 21;
-    const amp = randRange(rng, 10, 20);
-    const phase = randRange(rng, 0, 50);
-    const stroke = i % 2 === 0 ? primary : secondary;
-    const opacity = 0.85 - i * 0.11;
-    waves += `
-      <path d="M 28 ${fmt(baseY)}
-               C ${fmt(95 + phase)} ${fmt(baseY - amp)}, ${fmt(145 + phase)} ${fmt(baseY + amp)}, 200 ${fmt(baseY)}
-               C ${fmt(255 - phase * 0.5)} ${fmt(baseY - amp)}, ${fmt(310 - phase * 0.5)} ${fmt(baseY + amp)}, 372 ${fmt(baseY)}"
-            fill="none" stroke="${stroke}" stroke-width="${fmt(2.0 - i * 0.22)}" stroke-linecap="round" opacity="${fmt(opacity)}" />
-    `;
-  }
-
-  const sunX = randRange(rng, 130, 270);
-  const sunY = randRange(rng, 44, 58);
-  const sun = `<circle cx="${fmt(sunX)}" cy="${fmt(sunY)}" r="${fmt(randRange(rng, 15, 22))}" fill="${secondary}" fill-opacity="0.16" stroke="${secondary}" stroke-width="1.3" />`;
-  return `${sun}${waves}${drawParticles(rng, secondary, 8, 50, 350, 25, 165)}`;
-}
-
-function renderFlower(rng, primary, secondary) {
-  const cx = 200 + randRange(rng, -12, 12);
-  const baseY = 174;
-  const topY = randRange(rng, 68, 86);
-  const curveX = cx + randRange(rng, -24, 24);
-  const petals = Math.floor(randRange(rng, 6, 10));
-  const petalLen = randRange(rng, 26, 36);
-  const petalW = randRange(rng, 9, 14);
-
-  let petalsSvg = '';
-  for (let i = 0; i < petals; i++) {
-    const angle = (360 / petals) * i + randRange(rng, -5, 5);
-    petalsSvg += `
-      <g transform="rotate(${fmt(angle)} ${fmt(cx)} ${fmt(topY)})">
-        <path d="M ${fmt(cx)} ${fmt(topY)} C ${fmt(cx - petalW)} ${fmt(topY - petalLen * 0.5)}, ${fmt(cx - petalW * 0.8)} ${fmt(topY - petalLen)}, ${fmt(cx)} ${fmt(topY - petalLen)} C ${fmt(cx + petalW * 0.8)} ${fmt(topY - petalLen)}, ${fmt(cx + petalW)} ${fmt(topY - petalLen * 0.5)}, ${fmt(cx)} ${fmt(topY)} Z"
-              fill="${primary}" fill-opacity="0.13" stroke="${primary}" stroke-width="1.35" />
-      </g>
-    `;
-  }
-
-  return `
-    <path d="M ${fmt(cx)} ${fmt(baseY)} Q ${fmt(curveX)} ${fmt((baseY + topY) / 2)} ${fmt(cx)} ${fmt(topY)}"
-          fill="none" stroke="${secondary}" stroke-width="1.8" stroke-linecap="round" />
-    <path d="M ${fmt(cx - 2)} ${fmt(baseY - 34)} Q ${fmt(cx - 34)} ${fmt(baseY - 56)} ${fmt(cx - 42)} ${fmt(baseY - 32)} Q ${fmt(cx - 20)} ${fmt(baseY - 22)} ${fmt(cx - 2)} ${fmt(baseY - 34)} Z"
-          fill="${secondary}" fill-opacity="0.15" stroke="${secondary}" stroke-width="1.2" />
-    <path d="M ${fmt(cx + 2)} ${fmt(baseY - 50)} Q ${fmt(cx + 34)} ${fmt(baseY - 72)} ${fmt(cx + 42)} ${fmt(baseY - 46)} Q ${fmt(cx + 20)} ${fmt(baseY - 38)} ${fmt(cx + 2)} ${fmt(baseY - 50)} Z"
-          fill="${secondary}" fill-opacity="0.15" stroke="${secondary}" stroke-width="1.2" />
-    ${petalsSvg}
-    <circle cx="${fmt(cx)}" cy="${fmt(topY)}" r="6" fill="${secondary}" fill-opacity="0.45" stroke="${primary}" stroke-width="1.4" />
-    ${drawParticles(rng, secondary, 8, 80, 320, 25, 165)}
-  `;
-}
-
-function renderTime(rng, primary, secondary) {
-  const cx = 200;
-  const cy = 100;
-  const r = randRange(rng, 48, 60);
-  const handHour = randRange(rng, 0, Math.PI * 2);
-  const handMin = randRange(rng, 0, Math.PI * 2);
-
-  let ticks = '';
-  for (let i = 0; i < 12; i++) {
-    const ang = (Math.PI * 2 * i) / 12;
-    const x1 = cx + Math.cos(ang) * (r - 6);
-    const y1 = cy + Math.sin(ang) * (r - 6);
-    const x2 = cx + Math.cos(ang) * r;
-    const y2 = cy + Math.sin(ang) * r;
-    ticks += `<line x1="${fmt(x1)}" y1="${fmt(y1)}" x2="${fmt(x2)}" y2="${fmt(y2)}" stroke="${primary}" stroke-width="${i % 3 === 0 ? '1.8' : '1'}" opacity="0.75" />`;
-  }
-
-  const hx = cx + Math.cos(handHour) * (r * 0.52);
-  const hy = cy + Math.sin(handHour) * (r * 0.52);
-  const mx = cx + Math.cos(handMin) * (r * 0.78);
-  const my = cy + Math.sin(handMin) * (r * 0.78);
-
-  return `
-    <circle cx="${cx}" cy="${cy}" r="${fmt(r + 16)}" fill="none" stroke="${secondary}" stroke-width="0.9" stroke-dasharray="3 5" opacity="0.55" />
-    <circle cx="${cx}" cy="${cy}" r="${fmt(r)}" fill="${primary}" fill-opacity="0.06" stroke="${primary}" stroke-width="1.6" />
-    ${ticks}
-    <line x1="${cx}" y1="${cy}" x2="${fmt(hx)}" y2="${fmt(hy)}" stroke="${primary}" stroke-width="2.2" stroke-linecap="round" />
-    <line x1="${cx}" y1="${cy}" x2="${fmt(mx)}" y2="${fmt(my)}" stroke="${secondary}" stroke-width="1.5" stroke-linecap="round" />
-    <circle cx="${cx}" cy="${cy}" r="3.2" fill="${primary}" />
-    ${drawParticles(rng, secondary, 9, 60, 340, 20, 180)}
-  `;
-}
-
-function renderCity(rng, primary, secondary) {
-  const baseY = 166;
-  let buildings = '';
-  let x = 54;
-  while (x < 332) {
-    const w = randRange(rng, 20, 36);
-    const h = randRange(rng, 40, 108);
-    const y = baseY - h;
-    buildings += `<rect x="${fmt(x)}" y="${fmt(y)}" width="${fmt(w)}" height="${fmt(h)}" fill="${primary}" fill-opacity="0.08" stroke="${primary}" stroke-width="1.3" />`;
-    const cols = Math.max(1, Math.floor(w / 10));
-    const rows = Math.max(2, Math.floor(h / 18));
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        if (rng() > 0.45) {
-          const wx = x + 5 + c * 9;
-          const wy = y + 8 + r * 14;
-          if (wx + 3 < x + w - 3 && wy + 4 < baseY - 4) {
-            buildings += `<rect x="${fmt(wx)}" y="${fmt(wy)}" width="3.5" height="5" fill="${secondary}" opacity="${fmt(randRange(rng, 0.35, 0.85))}" />`;
+      const drawBlock = (startX, endX) => {
+        let x = startX;
+        while (x < endX - 14) {
+          const w = rr(rng, 14, 24);
+          const h = rr(rng, 22, 42);
+          out += `<rect x="${f(x)}" y="${f(base - h)}" width="${f(w)}" height="${f(h)}" fill="${p}" fill-opacity="0.07" stroke="${s}" stroke-width="1.05" />`;
+          if (rng() > 0.35) {
+            out += `<rect x="${f(x + 4)}" y="${f(base - h + 6)}" width="2.8" height="3.8" fill="${p}" opacity="0.6" />`;
           }
+          if (w > 18 && rng() > 0.45) {
+            out += `<rect x="${f(x + 11)}" y="${f(base - h + 13)}" width="2.8" height="3.8" fill="${p}" opacity="0.5" />`;
+          }
+          x += w + rr(rng, 2, 5);
         }
+      };
+
+      if (hasRoad) {
+        drawBlock(minX, 162);
+        drawBlock(238, maxX);
+      } else {
+        drawBlock(minX, maxX);
+      }
+      return out;
+    },
+  },
+
+  mar: {
+    label: 'Mar / Água',
+    layer: 'horizon_front',
+    keywords: ['mar', 'agua', 'oceano', 'rio', 'onda', 'mare', 'lagrima', 'praia', 'sea', 'water'],
+    render: ({ rng, p, s, activeSet }) => {
+      const hasHouse = activeSet.has('casa');
+      const hasLighthouse = activeSet.has('farol');
+      const startX = hasHouse || hasLighthouse ? 92 : 28;
+      let waves = '';
+      for (let i = 0; i < 3; i++) {
+        const by = 154 + i * 11;
+        const amp = rr(rng, 4.5, 8);
+        const ph = rr(rng, 0, 28);
+        const mid = (startX + 372) / 2;
+        waves += `<path d="M ${startX} ${f(by)} Q ${f((startX + mid) / 2)} ${f(by - amp)} ${f(mid)} ${f(by)} T 372 ${f(by + (ph % 2 === 0 ? 0 : 1))}" fill="none" stroke="${i === 0 ? p : s}" stroke-width="${f(1.65 - i * 0.25)}" stroke-linecap="round" opacity="${f(0.82 - i * 0.16)}" />`;
+      }
+      return waves;
+    },
+  },
+
+  estrada: {
+    label: 'Estrada / Ponte',
+    layer: 'horizon_front',
+    keywords: ['estrada', 'caminho', 'trilha', 'destino', 'passo', 'jornada', 'distancia', 'ponte', 'road'],
+    render: ({ p, s, activeSet }) => {
+      if (activeSet.has('mar')) {
+        return `
+          <path d="M 142 154 Q 200 124 258 154" fill="none" stroke="${p}" stroke-width="2" />
+          <path d="M 148 154 Q 200 132 252 154" fill="none" stroke="${s}" stroke-width="1.1" />
+          <line x1="168" y1="140" x2="168" y2="154" stroke="${s}" stroke-width="1.1" />
+          <line x1="200" y1="135" x2="200" y2="154" stroke="${s}" stroke-width="1.1" />
+          <line x1="232" y1="140" x2="232" y2="154" stroke="${s}" stroke-width="1.1" />
+        `;
+      }
+      return `
+        <line x1="34" y1="146" x2="165" y2="146" stroke="${s}" stroke-width="0.9" opacity="0.4" />
+        <line x1="235" y1="146" x2="366" y2="146" stroke="${s}" stroke-width="0.9" opacity="0.4" />
+        <path d="M 191 146 Q 178 164 128 184" fill="none" stroke="${p}" stroke-width="1.5" />
+        <path d="M 209 146 Q 222 164 272 184" fill="none" stroke="${p}" stroke-width="1.5" />
+        <path d="M 200 148 L 200 184" fill="none" stroke="${s}" stroke-width="1.2" stroke-dasharray="4 5" />
+      `;
+    },
+  },
+
+  casa: {
+    label: 'Casa / Janela',
+    layer: 'horizon_anchor',
+    keywords: ['casa', 'lar', 'janela', 'porta', 'telhado', 'abrigo', 'quarto', 'home'],
+    render: ({ p, s, activeSet }) => {
+      const onCliff = activeSet.has('mar');
+      const hx = onCliff ? 56 : 58;
+      const hy = onCliff ? 148 : 154;
+      const ground = onCliff
+        ? `<path d="M 26 176 Q 58 158 96 176" fill="${s}" fill-opacity="0.12" stroke="${s}" stroke-width="1.2" />`
+        : `<line x1="26" y1="176" x2="90" y2="176" stroke="${s}" stroke-width="1.2" opacity="0.6" />`;
+      return `
+        ${ground}
+        <g transform="translate(${hx},${hy})">
+          <polygon points="-20,6 0,-12 20,6" fill="${p}" fill-opacity="0.16" stroke="${p}" stroke-width="1.35" />
+          <rect x="-15" y="6" width="30" height="21" fill="${s}" fill-opacity="0.08" stroke="${p}" stroke-width="1.35" />
+          <rect x="-4" y="13" width="8" height="14" fill="none" stroke="${s}" stroke-width="1.1" />
+          <line x1="10" y1="-4" x2="10" y2="-14" stroke="${p}" stroke-width="2" />
+        </g>
+      `;
+    },
+  },
+
+  farol: {
+    label: 'Farol / Guia',
+    layer: 'horizon_anchor',
+    keywords: ['farol', 'guia', 'sinal', 'costa', 'lighthouse'],
+    render: ({ p, s }) => `
+      <path d="M 28 176 Q 58 156 94 176" fill="${s}" fill-opacity="0.12" stroke="${s}" stroke-width="1.2" />
+      <g transform="translate(56,136)">
+        <polygon points="-8,32 -4.5,-16 4.5,-16 8,32" fill="${p}" fill-opacity="0.15" stroke="${p}" stroke-width="1.35" />
+        <rect x="-5.5" y="-23" width="11" height="7" fill="${s}" fill-opacity="0.25" stroke="${p}" stroke-width="1.2" />
+        <polygon points="-6.5,-23 0,-30 6.5,-23" fill="${p}" />
+        <polygon points="5.5,-20 140,-48 140,-2" fill="${s}" fill-opacity="0.09" />
+      </g>
+    `,
+  },
+
+  arvore: {
+    label: 'Árvore / Floresta',
+    layer: 'horizon_anchor',
+    keywords: ['arvore', 'floresta', 'bosque', 'raiz', 'mato', 'natureza', 'tree'],
+    render: ({ rng, p, s, activeSet }) => {
+      const drawTree = (tx, h, col) => `
+        <line x1="${f(tx)}" y1="176" x2="${f(tx)}" y2="${f(176 - h)}" stroke="${col}" stroke-width="1.6" />
+        <circle cx="${f(tx)}" cy="${f(176 - h - 9)}" r="${f(h * 0.44)}" fill="${col}" fill-opacity="0.12" stroke="${col}" stroke-width="1.25" />
+      `;
+      const skipLeft = activeSet.has('casa') || activeSet.has('farol');
+      let out = skipLeft ? '' : drawTree(rr(rng, 44, 62), rr(rng, 24, 32), s);
+      out += drawTree(rr(rng, 338, 356), rr(rng, 24, 32), p);
+      return out;
+    },
+  },
+
+  // ==================== ELEMENTOS CENTRAIS (HEROES & AERIAL) ====================
+  flor: {
+    label: 'Flor / Jardim',
+    layer: 'hero',
+    keywords: ['flor', 'jardim', 'rosa', 'primavera', 'semente', 'petala', 'girassol', 'flower'],
+    render: ({ rng, p, s }) => {
+      const petals = Math.floor(rr(rng, 6, 9));
+      const plen = rr(rng, 21, 27);
+      let pet = '';
+      for (let i = 0; i < petals; i++) {
+        const ang = (360 / petals) * i;
+        pet += `<g transform="rotate(${f(ang)} 0 -14)"><path d="M 0 -14 C -7.5 -25, -5.5 ${f(-14 - plen)}, 0 ${f(-14 - plen)} C 5.5 ${f(-14 - plen)}, 7.5 -25, 0 -14 Z" fill="${p}" fill-opacity="0.15" stroke="${p}" stroke-width="1.3"/></g>`;
+      }
+      return `
+        <path d="M 0 42 Q ${f(rr(rng, -8, 8))} 14 0 -14" fill="none" stroke="${s}" stroke-width="1.7" stroke-linecap="round" />
+        <path d="M -1 20 Q -20 7 -24 20 Q -11 27 -1 20 Z" fill="${s}" fill-opacity="0.17" stroke="${s}" stroke-width="1.15" />
+        <path d="M 1 11 Q 20 -2 24 11 Q 11 18 1 11 Z" fill="${s}" fill-opacity="0.17" stroke="${s}" stroke-width="1.15" />
+        ${pet}
+        <circle cx="0" cy="-14" r="4.8" fill="${s}" fill-opacity="0.48" stroke="${p}" stroke-width="1.25" />
+      `;
+    },
+  },
+
+  amor: {
+    label: 'Amor / Coração',
+    layer: 'hero',
+    keywords: ['amor', 'coracao', 'paixao', 'afeto', 'beijo', 'saudade', 'amar', 'romance', 'carinho', 'love', 'heart'],
+    render: ({ p, s }) => {
+      const hPath = (x, y, sc) => {
+        const w = 30 * sc;
+        const h = 28 * sc;
+        return `M ${f(x)} ${f(y + h * 0.72)} C ${f(x - w * 1.15)} ${f(y + h * 0.1)}, ${f(x - w * 0.85)} ${f(y - h * 0.82)}, ${f(x)} ${f(y - h * 0.25)} C ${f(x + w * 0.85)} ${f(y - h * 0.82)}, ${f(x + w * 1.15)} ${f(y + h * 0.1)}, ${f(x)} ${f(y + h * 0.72)} Z`;
+      };
+      return `
+        <circle cx="0" cy="0" r="42" fill="none" stroke="${s}" stroke-width="0.9" stroke-dasharray="3 4" opacity="0.45" />
+        <path d="${hPath(-5, 2, 1)}" fill="${p}" fill-opacity="0.15" stroke="${p}" stroke-width="1.65" />
+        <path d="${hPath(8, -4, 0.82)}" fill="none" stroke="${s}" stroke-width="1.35" />
+      `;
+    },
+  },
+
+  borboleta: {
+    label: 'Borboleta / Asas',
+    layer: 'aerial',
+    keywords: ['borboleta', 'asa', 'voo', 'metamorfose', 'casulo', 'mariposa', 'butterfly'],
+    render: ({ rng, p, s }) => {
+      const tilt = rr(rng, -12, 12);
+      const wing = (d) => `
+        <path d="M 0 -4 C ${d * 19} -38, ${d * 46} -22, ${d * 32} 4 Q ${d * 13} 8 0 2 Z" fill="${p}" fill-opacity="0.16" stroke="${p}" stroke-width="1.45" />
+        <path d="M 0 3 C ${d * 32} 9, ${d * 26} 35, ${d * 4} 20 Z" fill="${s}" fill-opacity="0.14" stroke="${p}" stroke-width="1.25" />
+      `;
+      return `
+        <g transform="rotate(${f(tilt)})">
+          ${wing(-1)}${wing(1)}
+          <line x1="0" y1="-11" x2="0" y2="15" stroke="${p}" stroke-width="1.9" stroke-linecap="round" />
+          <path d="M 0 -11 Q -8 -24 -13 -25 M 0 -11 Q 8 -24 13 -25" fill="none" stroke="${p}" stroke-width="1.05" stroke-linecap="round" />
+        </g>
+      `;
+    },
+  },
+
+  tempo: {
+    label: 'Tempo / Relógio',
+    layer: 'hero',
+    keywords: ['tempo', 'relogio', 'hora', 'instante', 'passado', 'futuro', 'eternidade', 'memoria', 'time', 'clock'],
+    render: ({ rng, p, s }) => {
+      const r = 34;
+      let ticks = '';
+      for (let i = 0; i < 12; i++) {
+        const a = (Math.PI * 2 * i) / 12;
+        ticks += `<line x1="${f(Math.cos(a) * (r - 5))}" y1="${f(Math.sin(a) * (r - 5))}" x2="${f(Math.cos(a) * r)}" y2="${f(Math.sin(a) * r)}" stroke="${p}" stroke-width="${i % 3 === 0 ? 1.6 : 0.9}" />`;
+      }
+      const a1 = rr(rng, 0, Math.PI * 2);
+      const a2 = rr(rng, 0, Math.PI * 2);
+      return `
+        <circle cx="0" cy="0" r="${r + 8}" fill="none" stroke="${s}" stroke-width="0.9" stroke-dasharray="3 4" opacity="0.5" />
+        <circle cx="0" cy="0" r="${r}" fill="${p}" fill-opacity="0.08" stroke="${p}" stroke-width="1.5" />
+        ${ticks}
+        <line x1="0" y1="0" x2="${f(Math.cos(a1) * 18)}" y2="${f(Math.sin(a1) * 18)}" stroke="${p}" stroke-width="2" stroke-linecap="round" />
+        <line x1="0" y1="0" x2="${f(Math.cos(a2) * 26)}" y2="${f(Math.sin(a2) * 26)}" stroke="${s}" stroke-width="1.35" stroke-linecap="round" />
+        <circle cx="0" cy="0" r="2.4" fill="${p}" />
+      `;
+    },
+  },
+
+  ampulheta: {
+    label: 'Ampulheta',
+    layer: 'hero',
+    keywords: ['ampulheta', 'areia', 'paciencia', 'espera', 'grao', 'hourglass'],
+    render: ({ p, s }) => `
+      <line x1="-22" y1="-34" x2="22" y2="-34" stroke="${p}" stroke-width="1.9" stroke-linecap="round" />
+      <line x1="-22" y1="34" x2="22" y2="34" stroke="${p}" stroke-width="1.9" stroke-linecap="round" />
+      <path d="M -16 -34 C -16 -12, -3 -5, -3 0 C -3 5, -16 12, -16 34 L 16 34 C 16 12, 3 5, 3 0 C 3 -5, 16 -12, 16 -34 Z" fill="${p}" fill-opacity="0.08" stroke="${p}" stroke-width="1.45" />
+      <path d="M -12 34 Q 0 20 12 34 Z" fill="${s}" fill-opacity="0.42" />
+      <line x1="0" y1="2" x2="0" y2="23" stroke="${s}" stroke-width="1" stroke-dasharray="2 3" />
+    `,
+  },
+
+  passaro: {
+    label: 'Pássaros',
+    layer: 'aerial',
+    keywords: ['passaro', 'ave', 'gaivota', 'pomba', 'liberdade', 'bando', 'bird'],
+    render: ({ p, s }) => {
+      const b = (x, y, sc, col) =>
+        `<path d="M ${f(x - 13 * sc)} ${f(y + 2)} Q ${f(x - 5 * sc)} ${f(y - 8 * sc)} ${f(x)} ${f(y)} Q ${f(x + 5 * sc)} ${f(y - 8 * sc)} ${f(x + 13 * sc)} ${f(y + 2)}" fill="none" stroke="${col}" stroke-width="1.6" stroke-linecap="round" />`;
+      return b(-16, -4, 1.05, p) + b(10, -14, 0.82, s) + b(20, 6, 0.7, p);
+    },
+  },
+
+  gato: {
+    label: 'Gato',
+    layer: 'hero',
+    keywords: ['gato', 'gata', 'felino', 'miado', 'telhado', 'cat'],
+    render: ({ p, s }) => `
+      <path d="M -13 34 L -13 6 C -13 -5, -9 -12, -8 -18 L -13 -30 L -3 -24 Q 0 -26 3 -24 L 13 -30 L 8 -18 C 11 -10, 13 2, 15 34 Z"
+            fill="${p}" fill-opacity="0.18" stroke="${p}" stroke-width="1.5" stroke-linejoin="round" />
+      <path d="M 14 32 Q 33 30 29 8 Q 27 -2 20 3" fill="none" stroke="${p}" stroke-width="1.9" stroke-linecap="round" />
+      <circle cx="-3.5" cy="-15" r="1.3" fill="${s}" />
+      <circle cx="3.5" cy="-15" r="1.3" fill="${s}" />
+    `,
+  },
+
+  peixe: {
+    label: 'Peixe / Baleia',
+    layer: 'hero',
+    keywords: ['peixe', 'baleia', 'cardume', 'profundo', 'mergulho', 'fish', 'whale'],
+    render: ({ p, s }) => `
+      <path d="M -34 0 Q -8 -22 22 -4 Q 34 -14 39 -16 Q 32 0 39 16 Q 34 14 22 4 Q -8 22 -34 0 Z"
+            fill="${p}" fill-opacity="0.16" stroke="${p}" stroke-width="1.5" stroke-linejoin="round" />
+      <circle cx="-18" cy="-3" r="1.9" fill="${p}" />
+      <circle cx="-41" cy="-11" r="2" fill="none" stroke="${s}" stroke-width="1" />
+      <circle cx="-45" cy="-20" r="1.3" fill="none" stroke="${s}" stroke-width="1" />
+    `,
+  },
+
+  barco: {
+    label: 'Barco / Vela',
+    layer: 'hero',
+    keywords: ['barco', 'navio', 'vela', 'navegar', 'porto', 'canoa', 'boat', 'ship'],
+    render: ({ p, s }) => `
+      <polygon points="-26,14 26,14 17,29 -17,29" fill="${p}" fill-opacity="0.16" stroke="${p}" stroke-width="1.45" stroke-linejoin="round" />
+      <line x1="0" y1="14" x2="0" y2="-30" stroke="${p}" stroke-width="1.5" />
+      <polygon points="2,-26 26,9 2,9" fill="${s}" fill-opacity="0.16" stroke="${s}" stroke-width="1.25" stroke-linejoin="round" />
+      <polygon points="-2,-20 -20,9 -2,9" fill="none" stroke="${p}" stroke-width="1.15" stroke-linejoin="round" />
+    `,
+  },
+
+  musica: {
+    label: 'Música / Canção',
+    layer: 'aerial',
+    keywords: ['musica', 'cancao', 'melodia', 'violao', 'som', 'nota', 'canto', 'ritmo', 'music'],
+    render: ({ p, s }) => `
+      <path d="M -42 9 Q -14 -7 9 7 T 42 -5" fill="none" stroke="${s}" stroke-width="0.95" opacity="0.5" />
+      <path d="M -42 16 Q -14 0 9 14 T 42 2" fill="none" stroke="${s}" stroke-width="0.95" opacity="0.35" />
+      <ellipse cx="-11" cy="12" rx="5" ry="3.6" transform="rotate(-20 -11 12)" fill="${p}" />
+      <ellipse cx="13" cy="5" rx="5" ry="3.6" transform="rotate(-20 13 5)" fill="${p}" />
+      <path d="M -6.5 12 L -6.5 -15 L 17.5 -22 L 17.5 5" fill="none" stroke="${p}" stroke-width="1.7" stroke-linejoin="round" />
+    `,
+  },
+
+  livro: {
+    label: 'Livro / Poesia',
+    layer: 'hero',
+    keywords: ['livro', 'poesia', 'poema', 'verso', 'pagina', 'leitura', 'carta', 'book'],
+    render: ({ p, s }) => `
+      <path d="M 0 -9 C -13 -18, -32 -16, -38 -10 L -38 22 C -28 16, -11 16, 0 24 C 11 16, 28 16, 38 22 L 38 -10 C 32 -16, 13 -18, 0 -9 Z"
+            fill="${p}" fill-opacity="0.12" stroke="${p}" stroke-width="1.45" stroke-linejoin="round" />
+      <line x1="0" y1="-9" x2="0" y2="24" stroke="${p}" stroke-width="1.35" />
+      <line x1="-27" y1="-2" x2="-9" y2="-1" stroke="${s}" stroke-width="1.05" />
+      <line x1="-27" y1="6" x2="-9" y2="7" stroke="${s}" stroke-width="1.05" />
+      <line x1="9" y1="-1" x2="27" y2="-2" stroke="${s}" stroke-width="1.05" />
+      <line x1="9" y1="7" x2="27" y2="6" stroke="${s}" stroke-width="1.05" />
+    `,
+  },
+
+  cafe: {
+    label: 'Café / Xícara',
+    layer: 'hero',
+    keywords: ['cafe', 'xicara', 'cha', 'pausa', 'tarde', 'coffee'],
+    render: ({ p, s }) => `
+      <path d="M -22 2 L 22 2 L 16 28 Q 0 35 -16 28 Z" fill="${p}" fill-opacity="0.14" stroke="${p}" stroke-width="1.5" stroke-linejoin="round" />
+      <path d="M 21 7 C 32 7, 32 21, 18 21" fill="none" stroke="${p}" stroke-width="1.5" />
+      <line x1="-26" y1="33" x2="26" y2="33" stroke="${s}" stroke-width="1.4" stroke-linecap="round" />
+      <path d="M -8 -5 Q -13 -16 -5 -26 M 4 -5 Q 0 -18 7 -29" fill="none" stroke="${s}" stroke-width="1.2" stroke-linecap="round" />
+    `,
+  },
+
+  fogo: {
+    label: 'Fogo / Vela',
+    layer: 'hero',
+    keywords: ['fogo', 'vela', 'chama', 'luz', 'brilho', 'fire', 'candle'],
+    render: ({ p, s }) => `
+      <circle cx="0" cy="-14" r="22" fill="none" stroke="${s}" stroke-width="0.9" stroke-dasharray="3 4" opacity="0.5" />
+      <path d="M 0 -30 C 13 -15, 11 0, 0 0 C -11 0, -13 -15, 0 -30 Z" fill="${p}" fill-opacity="0.22" stroke="${p}" stroke-width="1.45" />
+      <path d="M 0 -17 C 4.5 -9, 3.5 -2, 0 -2 C -3.5 -2, -4.5 -9, 0 -17 Z" fill="${s}" fill-opacity="0.45" />
+      <rect x="-10" y="4" width="20" height="30" rx="3" fill="${s}" fill-opacity="0.1" stroke="${p}" stroke-width="1.35" />
+    `,
+  },
+
+  olho: {
+    label: 'Olho / Olhar',
+    layer: 'hero',
+    keywords: ['olho', 'olhar', 'visao', 'espelho', 'alma', 'eye'],
+    render: ({ p, s }) => `
+      <path d="M -38 0 Q 0 -28 38 0 Q 0 28 -38 0 Z" fill="${p}" fill-opacity="0.08" stroke="${p}" stroke-width="1.5" />
+      <circle cx="0" cy="0" r="12.5" fill="${s}" fill-opacity="0.15" stroke="${p}" stroke-width="1.35" />
+      <circle cx="0" cy="0" r="4.5" fill="${p}" />
+      <line x1="0" y1="-21" x2="0" y2="-28" stroke="${s}" stroke-width="1.15" />
+      <line x1="-16" y1="-17" x2="-20" y2="-24" stroke="${s}" stroke-width="1.15" />
+      <line x1="16" y1="-17" x2="20" y2="-24" stroke="${s}" stroke-width="1.15" />
+    `,
+  },
+
+  bicicleta: {
+    label: 'Bicicleta',
+    layer: 'hero',
+    keywords: ['bicicleta', 'bike', 'pedal', 'passeio', 'roda', 'bicycle'],
+    render: ({ p, s }) => `
+      <circle cx="-22" cy="12" r="14.5" fill="none" stroke="${p}" stroke-width="1.5" />
+      <circle cx="22" cy="12" r="14.5" fill="none" stroke="${p}" stroke-width="1.5" />
+      <polyline points="-22,12 -5,-9 14,-9 22,12 -2,12 -5,-9" fill="none" stroke="${s}" stroke-width="1.4" stroke-linejoin="round" />
+      <line x1="14" y1="-9" x2="10" y2="-18" stroke="${p}" stroke-width="1.4" />
+      <line x1="7" y1="-18" x2="18" y2="-18" stroke="${p}" stroke-width="1.5" stroke-linecap="round" />
+      <line x1="-10" y1="-13" x2="-1" y2="-13" stroke="${p}" stroke-width="1.8" stroke-linecap="round" />
+    `,
+  },
+
+  guardachuva: {
+    label: 'Guarda-chuva',
+    layer: 'hero',
+    keywords: ['guarda-chuva', 'guardachuva', 'sombrinha', 'protecao', 'umbrella'],
+    render: ({ p, s }) => `
+      <g transform="rotate(-8)">
+        <path d="M -34 2 A 34 30 0 0 1 34 2 Q 22 -4 11 2 Q 0 -4 -11 2 Q -22 -4 -34 2 Z" fill="${p}" fill-opacity="0.16" stroke="${p}" stroke-width="1.5" />
+        <path d="M 0 -28 L 0 26 C 0 33, 11 33, 11 26" fill="none" stroke="${s}" stroke-width="1.6" stroke-linecap="round" />
+      </g>
+    `,
+  },
+
+  pena: {
+    label: 'Pena / Escrita',
+    layer: 'aerial',
+    keywords: ['pena', 'tinta', 'escrever', 'escrita', 'autor', 'rabisco', 'feather'],
+    render: ({ p, s }) => `
+      <g transform="rotate(24)">
+        <path d="M 0 32 L 0 -30 C 12 -22, 14 -2, 4 12 L 0 16 C -11 4, -12 -18, 0 -30" fill="${p}" fill-opacity="0.14" stroke="${p}" stroke-width="1.35" />
+        <circle cx="0" cy="38" r="2" fill="${s}" />
+      </g>
+    `,
+  },
+
+  folha: {
+    label: 'Folha / Outono',
+    layer: 'aerial',
+    keywords: ['folha', 'outono', 'verde', 'galho', 'leaf'],
+    render: ({ p, s }) => {
+      const leaf = (x, y, rot, col) =>
+        `<g transform="translate(${x},${y}) rotate(${rot})"><path d="M 0 -15 Q 13 0 0 15 Q -13 0 0 -15 Z" fill="${col}" fill-opacity="0.16" stroke="${col}" stroke-width="1.25" /><line x1="0" y1="-11" x2="0" y2="18" stroke="${col}" stroke-width="1" /></g>`;
+      return leaf(-11, -7, -22, p) + leaf(15, 9, 28, s);
+    },
+  },
+
+  maos: {
+    label: 'Encontro / Laço',
+    layer: 'hero',
+    keywords: ['encontro', 'abraco', 'mao', 'uniao', 'laco', 'juntos', 'conexao'],
+    render: ({ p, s }) => `
+      <circle cx="-13" cy="0" r="22" fill="${p}" fill-opacity="0.1" stroke="${p}" stroke-width="1.45" />
+      <circle cx="13" cy="0" r="22" fill="${s}" fill-opacity="0.1" stroke="${s}" stroke-width="1.45" />
+      <circle cx="0" cy="0" r="3.6" fill="${p}" opacity="0.7" />
+    `,
+  },
+
+  chave: {
+    label: 'Chave / Segredo',
+    layer: 'hero',
+    keywords: ['chave', 'segredo', 'fechadura', 'misterio', 'key'],
+    render: ({ p, s }) => `
+      <g transform="rotate(-28)">
+        <circle cx="-16" cy="0" r="11" fill="${p}" fill-opacity="0.14" stroke="${p}" stroke-width="1.5" />
+        <circle cx="-16" cy="0" r="4.5" fill="none" stroke="${s}" stroke-width="1.15" />
+        <line x1="-5" y1="0" x2="30" y2="0" stroke="${p}" stroke-width="1.7" stroke-linecap="round" />
+        <line x1="19" y1="0" x2="19" y2="9" stroke="${p}" stroke-width="1.6" />
+        <line x1="26" y1="0" x2="26" y2="7" stroke="${p}" stroke-width="1.6" />
+      </g>
+    `,
+  },
+
+  balao: {
+    label: 'Balão / Leveza',
+    layer: 'aerial',
+    keywords: ['balao', 'leve', 'leveza', 'subir', 'flutuar', 'sonhar', 'balloon'],
+    render: ({ p, s }) => `
+      <path d="M 0 11 C -20 4, -20 -26, 0 -32 C 20 -26, 20 4, 0 11 Z" fill="${p}" fill-opacity="0.16" stroke="${p}" stroke-width="1.4" />
+      <line x1="0" y1="-32" x2="0" y2="11" stroke="${s}" stroke-width="0.95" opacity="0.55" />
+      <path d="M 0 11 Q -4 22 2 33" fill="none" stroke="${s}" stroke-width="1.15" />
+      <rect x="-4.5" y="14" width="9" height="6.5" fill="none" stroke="${p}" stroke-width="1.15" />
+    `,
+  },
+
+  coroa: {
+    label: 'Coroa / Brilho',
+    layer: 'hero',
+    keywords: ['coroa', 'rei', 'rainha', 'nobre', 'realeza', 'crown'],
+    render: ({ p, s }) => `
+      <polygon points="-25,14 -29,-13 -12,2 0,-18 12,2 29,-13 25,14" fill="${p}" fill-opacity="0.15" stroke="${p}" stroke-width="1.5" stroke-linejoin="round" />
+      <line x1="-25" y1="20" x2="25" y2="20" stroke="${s}" stroke-width="1.4" />
+      <circle cx="0" cy="-22" r="2" fill="${s}" />
+    `,
+  },
+
+  ancora: {
+    label: 'Âncora / Firmeza',
+    layer: 'hero',
+    keywords: ['ancora', 'firmeza', 'seguro', 'calma', 'anchor'],
+    render: ({ p, s }) => `
+      <circle cx="0" cy="-25" r="5.5" fill="none" stroke="${p}" stroke-width="1.5" />
+      <line x1="0" y1="-19.5" x2="0" y2="25" stroke="${p}" stroke-width="1.7" />
+      <line x1="-13" y1="-9" x2="13" y2="-9" stroke="${s}" stroke-width="1.5" stroke-linecap="round" />
+      <path d="M -24 9 C -24 29, 24 29, 24 9" fill="none" stroke="${p}" stroke-width="1.7" stroke-linecap="round" />
+    `,
+  },
+};
+
+function renderAbstractFallback(rng, p, s) {
+  let out = '';
+  for (let i = 0; i < 3; i++) {
+    const dash = i === 1 ? ' stroke-dasharray="4 5"' : '';
+    out += `<circle cx="${f(200 + rr(rng, -35, 35))}" cy="${f(100 + rr(rng, -18, 18))}" r="${f(rr(rng, 20, 56))}" fill="none" stroke="${i % 2 === 0 ? p : s}" stroke-width="1.2"${dash} opacity="0.6" />`;
+  }
+  out += `<path d="M 48 ${f(rr(rng, 60, 140))} C 140 ${f(rr(rng, 30, 100))}, 260 ${f(rr(rng, 100, 170))}, 352 ${f(rr(rng, 60, 140))}" fill="none" stroke="${p}" stroke-width="1.5" />`;
+  return out + particles(rng, s, 9, 40, 360, 20, 180);
+}
+
+const STOPWORDS = new Set([
+  'e', 'ou', 'de', 'da', 'do', 'das', 'dos', 'em', 'na', 'no', 'nas', 'nos', 'com', 'um', 'uma', 'para', 'pra', 'a', 'o',
+]);
+
+function detectThemesFromInput(tagsInput) {
+  const rawPieces = Array.isArray(tagsInput)
+    ? tagsInput
+    : String(tagsInput || '').split(/[,;|]+/);
+
+  const words = [];
+  for (const piece of rawPieces) {
+    const norm = normalizeTextToken(piece);
+    if (!norm) continue;
+    words.push(norm);
+    for (const sub of norm.split(/\s+/)) {
+      if (sub && !STOPWORDS.has(sub)) {
+        words.push(sub);
+        words.push(singularizePt(sub));
       }
     }
-    x += w + randRange(rng, 2, 7);
   }
 
-  return `
-    ${buildings}
-    <line x1="34" y1="${baseY}" x2="366" y2="${baseY}" stroke="${primary}" stroke-width="1.5" opacity="0.7" />
-    <path d="M 44 176 Q 200 ${fmt(170 + randRange(rng, -5, 8))} 356 176" fill="none" stroke="${secondary}" stroke-width="1" stroke-dasharray="5 4" opacity="0.55" />
-    ${drawParticles(rng, secondary, 7, 45, 355, 18, 65)}
-  `;
+  const wordSet = new Set(words);
+  const found = [];
+  for (const [key, def] of Object.entries(THEMES)) {
+    if (wordSet.has(key)) {
+      found.push(key);
+      continue;
+    }
+    for (const kw of def.keywords) {
+      if (wordSet.has(kw) || wordSet.has(singularizePt(kw))) {
+        found.push(key);
+        break;
+      }
+    }
+  }
+  return found;
 }
 
-function renderAbstractGeometric(rng, primary, secondary) {
-  const cx = 200 + randRange(rng, -15, 15);
-  const cy = 100 + randRange(rng, -8, 8);
-  let shapes = '';
+function generateComposableArt(tagsInput, seed = 1, p = '#D6A16B', s = '#95A39B') {
+  const uid = ++globalSvgCounter;
+  const rng = mulberry32(seed);
+  const detectedKeys = detectThemesFromInput(tagsInput);
 
-  const ringCount = Math.floor(randRange(rng, 2, 5));
-  for (let i = 0; i < ringCount; i++) {
-    const r = randRange(rng, 22, 74);
-    const ox = cx + randRange(rng, -42, 42);
-    const oy = cy + randRange(rng, -20, 20);
-    const dashed = i % 2 === 1 ? 'stroke-dasharray="4 5"' : '';
-    shapes += `<circle cx="${fmt(ox)}" cy="${fmt(oy)}" r="${fmt(r)}" fill="none" stroke="${i % 2 === 0 ? primary : secondary}" stroke-width="1.25" ${dashed} opacity="${fmt(randRange(rng, 0.35, 0.85))}" />`;
+  if (detectedKeys.length === 0) {
+    return {
+      keys: [],
+      svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200" width="400" height="200" role="img" aria-hidden="true">${renderAbstractFallback(rng, p, s)}</svg>`,
+    };
   }
 
-  const yWave1 = randRange(rng, 45, 145);
-  const yWave2 = randRange(rng, 45, 145);
-  shapes += `<path d="M 46 ${fmt(yWave1)} C 130 ${fmt(yWave1 - 45)}, 270 ${fmt(yWave2 + 45)}, 354 ${fmt(yWave2)}" fill="none" stroke="${primary}" stroke-width="1.6" opacity="0.75" />`;
+  const activeSet = new Set(detectedKeys);
+  const ctx = { rng, p, s, uid, activeSet };
 
-  const polyPts = [];
-  const vertices = Math.floor(randRange(rng, 3, 6));
-  const polyR = randRange(rng, 34, 58);
-  const rot = randRange(rng, 0, Math.PI * 2);
-  for (let i = 0; i < vertices; i++) {
-    const ang = rot + (Math.PI * 2 * i) / vertices;
-    polyPts.push(`${fmt(cx + Math.cos(ang) * polyR)},${fmt(cy + Math.sin(ang) * polyR)}`);
+  const byLayer = {
+    sky: [],
+    atmosphere: [],
+    horizon_back: [],
+    horizon_mid: [],
+    horizon_front: [],
+    horizon_anchor: [],
+    hero: [],
+    aerial: [],
+  };
+  for (const k of detectedKeys) {
+    byLayer[THEMES[k].layer].push(k);
   }
-  shapes += `<polygon points="${polyPts.join(' ')}" fill="${secondary}" fill-opacity="0.09" stroke="${secondary}" stroke-width="1.2" />`;
 
-  return `${shapes}${drawParticles(rng, primary, 12, 40, 360, 20, 180)}`;
+  let svgContent = '';
+
+  // 1. Céu + Atmosfera + Horizonte em ordem exata de profundidade (fundo -> frente)
+  for (const layerName of ['sky', 'atmosphere', 'horizon_back', 'horizon_mid', 'horizon_front', 'horizon_anchor']) {
+    for (const k of byLayer[layerName]) {
+      svgContent += THEMES[k].render(ctx);
+    }
+  }
+
+  // 2. Separa heróis ancorados na água/casa dos heróis livres no centro
+  const heroes = [...byLayer.hero];
+  const aerials = [...byLayer.aerial];
+  const hasHorizon =
+    byLayer.horizon_back.length +
+    byLayer.horizon_mid.length +
+    byLayer.horizon_front.length +
+    byLayer.horizon_anchor.length > 0;
+
+  const anchoredDrawings = [];
+  const freeHeroes = [];
+
+  for (const k of heroes) {
+    if (k === 'barco' && activeSet.has('mar')) {
+      const bx = activeSet.has('estrada') ? 306 : rr(rng, 255, 315);
+      anchoredDrawings.push(`<g transform="translate(${f(bx)},132) scale(0.78)">${THEMES.barco.render(ctx)}</g>`);
+    } else if (k === 'peixe' && activeSet.has('mar')) {
+      const px = rr(rng, 130, 270);
+      anchoredDrawings.push(`<g transform="translate(${f(px)},134) rotate(-14) scale(0.72)">${THEMES.peixe.render(ctx)}</g>`);
+    } else if (k === 'gato' && activeSet.has('casa')) {
+      anchoredDrawings.push(`<g transform="translate(88,150) scale(0.58)">${THEMES.gato.render(ctx)}</g>`);
+    } else {
+      freeHeroes.push(k);
+    }
+  }
+
+  svgContent += anchoredDrawings.join('');
+
+  // 3. Distribui os heróis livres e elementos aéreos sem colisão
+  if (freeHeroes.length === 0 && aerials.length > 0 && anchoredDrawings.length === 0) {
+    const slots =
+      aerials.length === 1
+        ? [[200, 96, 1.0]]
+        : aerials.length === 2
+        ? [[142, 94, 0.9], [258, 90, 0.9]]
+        : aerials.map((_, i) => [95 + (210 * i) / (aerials.length - 1), i % 2 === 0 ? 84 : 100, 0.78]);
+    aerials.forEach((k, idx) => {
+      const [cx, cy, sc] = slots[idx];
+      svgContent += `<g transform="translate(${f(cx)},${f(cy)}) scale(${f(sc)})">${THEMES[k].render(ctx)}</g>`;
+    });
+  } else {
+    const baseY = hasHorizon ? 78 : 102;
+    const baseScale = hasHorizon ? 0.84 : 1.0;
+
+    const slots =
+      freeHeroes.length === 1
+        ? [[200, baseY, baseScale]]
+        : freeHeroes.length === 2
+        ? [[140, baseY + 2, baseScale * 0.86], [260, baseY - 2, baseScale * 0.86]]
+        : freeHeroes.length === 3
+        ? [[106, baseY + 4, baseScale * 0.74], [200, baseY - 4, baseScale * 0.76], [294, baseY + 4, baseScale * 0.74]]
+        : freeHeroes.map((_, i) => [
+            84 + (232 * i) / Math.max(1, freeHeroes.length - 1),
+            baseY + (i % 2 === 0 ? 4 : -4),
+            baseScale * 0.66,
+          ]);
+
+    freeHeroes.forEach((k, idx) => {
+      const [cx, cy, sc] = slots[idx];
+      svgContent += `<g transform="translate(${f(cx)},${f(cy)}) scale(${f(sc)})">${THEMES[k].render(ctx)}</g>`;
+    });
+
+    const aerialOffsets = [
+      [304, 48, 0.72],
+      [96, 50, 0.7],
+      [200, 36, 0.66],
+      [332, 92, 0.64],
+    ];
+    aerials.forEach((k, idx) => {
+      const [cx, cy, sc] = aerialOffsets[idx % aerialOffsets.length];
+      svgContent += `<g transform="translate(${f(cx)},${f(cy)}) scale(${f(sc)})">${THEMES[k].render(ctx)}</g>`;
+    });
+  }
+
+  svgContent += particles(rng, s, 4, 35, 365, 16, 172);
+  return {
+    keys: detectedKeys,
+    svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200" width="400" height="200" role="img" aria-hidden="true">${svgContent}</svg>`,
+  };
 }
 
 export function generatePoemArtSVG(tags, seed = 1, options = {}) {
-  const rng = mulberry32(seed);
   const primary = options.accentColor || '#8C5A3C';
   const secondary = options.secondaryColor || primary;
-  const themes = detectThemes(tags);
-  const mainTheme = themes[0] || 'abstract';
-  const secondTheme = themes[1] || null;
-
-  let bodySvg = '';
-  switch (mainTheme) {
-    case 'butterfly':
-      bodySvg = renderButterfly(rng, primary, secondary);
-      break;
-    case 'love':
-      bodySvg = renderLove(rng, primary, secondary);
-      break;
-    case 'night':
-      bodySvg = renderNight(rng, primary, secondary, false);
-      break;
-    case 'sea':
-      bodySvg = renderSea(rng, primary, secondary);
-      break;
-    case 'flower':
-      bodySvg = renderFlower(rng, primary, secondary);
-      break;
-    case 'time':
-      bodySvg = renderTime(rng, primary, secondary);
-      break;
-    case 'city':
-      bodySvg = renderCity(rng, primary, secondary);
-      break;
-    default:
-      bodySvg = renderAbstractGeometric(rng, primary, secondary);
-      break;
-  }
-
-  // Se houver segunda tag compatível (ex: borboleta + noite), adiciona sutil camada celeste
-  if (secondTheme === 'night' && mainTheme !== 'night') {
-    bodySvg = renderNight(rng, primary, secondary, true) + bodySvg;
-  }
-
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200" width="400" height="200" role="img" aria-hidden="true">${bodySvg}</svg>`;
+  return generateComposableArt(tags, seed, primary, secondary).svg;
 }
 
 export function applyPoemCardStyle(cardEl, styleObj = {}, isDarkTheme = false) {
